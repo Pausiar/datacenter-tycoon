@@ -36,6 +36,9 @@ import { MarketPanel } from './components/MarketPanel';
 import { FinancePanel } from './components/FinancePanel';
 import { FacilitiesPanel } from './components/FacilitiesPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { StaffPanel } from './components/StaffPanel';
+import { ResearchPanel } from './components/ResearchPanel';
+import { EventModal } from './components/EventModal';
 
 export interface GameShellProps {
   engine: SimEngineApi;
@@ -72,6 +75,7 @@ function GameShellInner({
   const buildRotation = useGameStore((s) => s.buildRotation);
   const selectedItemId = useGameStore((s) => s.selectedItemId);
   const overlayMode = useGameStore((s) => s.overlayMode);
+  const inspectedEventId = useGameStore((s) => s.inspectedEventId);
 
   const stepSimulation = useGameStore((s) => s.stepSimulation);
   const setSpeed = useGameStore((s) => s.setSpeed);
@@ -81,6 +85,7 @@ function GameShellInner({
   const selectWorldItem = useGameStore((s) => s.selectWorldItem);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const openServerAssembly = useGameStore((s) => s.openServerAssembly);
+  const flushAutosave = useGameStore((s) => s.flushAutosave);
 
   const prevSpeedRef = useRef<1 | 2 | 4>(1);
   useEffect(() => {
@@ -98,6 +103,47 @@ function GameShellInner({
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [speed, stepSimulation]);
+
+  // Autosave flush when closing or hiding the tab (essential for GitHub Pages)
+  useEffect(() => {
+    const onFlush = () => {
+      flushAutosave();
+    };
+    window.addEventListener('beforeunload', onFlush);
+    window.addEventListener('pagehide', onFlush);
+    return () => {
+      window.removeEventListener('beforeunload', onFlush);
+      window.removeEventListener('pagehide', onFlush);
+    };
+  }, [flushAutosave]);
+
+  const activeModalEvent = (() => {
+    if (activeModal === 'event') {
+      const targetId = inspectedEventId ?? game.events.pendingModalEventId;
+      return (
+        game.events.activeEvents.find((e) => e.id === targetId && !e.resolved) ??
+        game.events.activeEvents.find((e) => !e.resolved) ??
+        null
+      );
+    }
+    if (game.events.pendingModalEventId) {
+      return (
+        game.events.activeEvents.find(
+          (e) => e.id === game.events.pendingModalEventId && !e.resolved,
+        ) ?? null
+      );
+    }
+    return null;
+  })();
+
+  const handleDismissEventModal = () => {
+    if (game.events.pendingModalEventId) {
+      dispatchAction({ type: 'DISMISS_EVENT_MODAL' });
+    }
+    if (activeModal === 'event') {
+      closeModal();
+    }
+  };
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -126,7 +172,14 @@ function GameShellInner({
           rotateBuildObject();
         }
       } else if (e.key === 'Escape') {
-        if (activeModal !== 'none') {
+        if (activeModalEvent) {
+          if (game.events.pendingModalEventId) {
+            dispatchAction({ type: 'DISMISS_EVENT_MODAL' });
+          }
+          if (activeModal === 'event') {
+            closeModal();
+          }
+        } else if (activeModal !== 'none') {
           closeModal();
         } else if (buildMode) {
           setBuildMode(false);
@@ -144,6 +197,9 @@ function GameShellInner({
     buildMode,
     rotateBuildObject,
     activeModal,
+    activeModalEvent,
+    game.events.pendingModalEventId,
+    dispatchAction,
     closeModal,
     setBuildMode,
     selectedItemId,
@@ -235,10 +291,15 @@ function GameShellInner({
       {activeModal === 'ai' && <AIProjectsPanel />}
       {activeModal === 'datasets' && <DatasetsPanel />}
       {activeModal === 'clients' && <ClientsPanel />}
+      {activeModal === 'staff' && <StaffPanel />}
+      {activeModal === 'research' && <ResearchPanel />}
       {activeModal === 'market' && <MarketPanel />}
       {activeModal === 'finance' && <FinancePanel />}
       {activeModal === 'facilities' && <FacilitiesPanel />}
       {activeModal === 'settings' && <SettingsModal />}
+      {activeModalEvent && (
+        <EventModal event={activeModalEvent} onDismiss={handleDismissEventModal} />
+      )}
 
       <ToastStack />
     </div>

@@ -21,6 +21,8 @@ export type NavSectionId =
   | 'ai'
   | 'datasets'
   | 'clients'
+  | 'staff'
+  | 'research'
   | 'market'
   | 'finance';
 
@@ -32,6 +34,9 @@ export type ModalId =
   | 'ai'
   | 'datasets'
   | 'clients'
+  | 'staff'
+  | 'research'
+  | 'event'
   | 'market'
   | 'finance'
   | 'settings';
@@ -65,6 +70,7 @@ export interface GameStoreState {
   lastSavedAtIso: string | null;
   selectedModelId: string | null;
   assemblyTemplateId: string | null;
+  inspectedEventId: string | null;
 }
 
 export interface GameStoreActions {
@@ -73,6 +79,7 @@ export interface GameStoreActions {
   setSpeed: (speed: GameSpeed) => void;
   openModal: (modal: ModalId) => void;
   closeModal: () => void;
+  openEventModal: (eventId?: string | null) => void;
   setBuildMode: (enabled: boolean) => void;
   setBuildTool: (tool: BuildToolMode) => void;
   setSelectedBuildObject: (obj: PlaceableObjectType | null) => void;
@@ -81,6 +88,7 @@ export interface GameStoreActions {
   switchFacility: (facilityId: FacilityId) => void;
   setLocale: (locale: GameLocale) => void;
   saveNow: () => boolean;
+  flushAutosave: () => boolean;
   loadFromSaveState: (state: GameState) => void;
   resetGame: (companyName?: string) => void;
   dismissToast: (id: string) => void;
@@ -119,6 +127,8 @@ const SECTION_TO_MODAL: Partial<Record<NavSectionId, ModalId>> = {
   ai: 'ai',
   datasets: 'datasets',
   clients: 'clients',
+  staff: 'staff',
+  research: 'research',
   market: 'market',
   finance: 'finance',
 };
@@ -130,6 +140,8 @@ const MODAL_TO_SECTION: Partial<Record<ModalId, NavSectionId>> = {
   ai: 'ai',
   datasets: 'datasets',
   clients: 'clients',
+  staff: 'staff',
+  research: 'research',
   market: 'market',
   finance: 'finance',
 };
@@ -251,7 +263,15 @@ export function createGameStore(
         action.type === 'BUY_FACILITY' ||
         action.type === 'PUBLISH_MODEL' ||
         action.type === 'ASSEMBLE_SERVER' ||
-        action.type === 'SET_LOCALE'
+        action.type === 'SET_LOCALE' ||
+        action.type === 'MOVE_SERVER_TO_RACK' ||
+        action.type === 'DISASSEMBLE_SERVER' ||
+        action.type === 'HIRE_EMPLOYEE' ||
+        action.type === 'FIRE_EMPLOYEE' ||
+        action.type === 'START_RESEARCH' ||
+        action.type === 'RESOLVE_EVENT' ||
+        action.type === 'SET_EVENTS_ENABLED' ||
+        action.type === 'GENERATE_SYNTHETIC_DATASET'
       ) {
         persistState(result.state);
       }
@@ -293,6 +313,7 @@ export function createGameStore(
         lastErrorCode: null,
         selectedModelId: loaded.models[0]?.id ?? null,
         assemblyTemplateId: null,
+        inspectedEventId: null,
       });
     };
 
@@ -322,6 +343,7 @@ export function createGameStore(
       lastSavedAtIso: null,
       selectedModelId: initialGame.models[0]?.id ?? null,
       assemblyTemplateId: null,
+      inspectedEventId: null,
 
       dispatchAction: runAction,
       dispatch: runAction,
@@ -342,7 +364,19 @@ export function createGameStore(
           activeModal: 'none',
           activeSection: get().buildMode ? 'build' : null,
           assemblyTemplateId: null,
+          inspectedEventId: null,
         }),
+
+      openEventModal: (eventId = null) =>
+        set((prev) => ({
+          activeModal: 'event',
+          inspectedEventId:
+            eventId ??
+            prev.game.events.pendingModalEventId ??
+            prev.game.events.activeEvents.find((e) => !e.resolved)?.id ??
+            null,
+          buildMode: false,
+        })),
 
       setActiveSection: (section) => {
         if (section === null) {
@@ -442,6 +476,16 @@ export function createGameStore(
           ),
         }));
         return ok;
+      },
+
+      flushAutosave: () => {
+        if (!autosaveEnabled) return false;
+        const result = autosaveGameState(get().game);
+        if (result.ok) {
+          ticksSinceSave = 0;
+          return true;
+        }
+        return false;
       },
 
       loadFromSaveState: applyLoadedState,

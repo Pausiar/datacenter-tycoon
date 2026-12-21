@@ -4,8 +4,10 @@ import {
   Building2,
   Cpu,
   Database,
+  FlaskConical,
   Hammer,
   Trophy,
+  UserCog,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -27,6 +29,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'ai', labelKey: 'nav.ai', icon: BrainCircuit, accentClass: 'text-dc-ai' },
   { id: 'datasets', labelKey: 'nav.datasets', icon: Database, accentClass: 'text-dc-compute' },
   { id: 'clients', labelKey: 'nav.clients', icon: Users, accentClass: 'text-dc-money' },
+  { id: 'staff', labelKey: 'nav.staff', icon: UserCog, accentClass: 'text-dc-energy' },
+  { id: 'research', labelKey: 'nav.research', icon: FlaskConical, accentClass: 'text-dc-ai' },
   { id: 'market', labelKey: 'nav.market', icon: Trophy, accentClass: 'text-dc-energy' },
   { id: 'finance', labelKey: 'nav.finance', icon: Wallet, accentClass: 'text-dc-money' },
 ];
@@ -39,14 +43,18 @@ export function Sidebar() {
   const models = useGameStore((s) => s.game.models);
   const offers = useGameStore((s) => s.game.availableOffers);
   const servers = useGameStore((s) => s.game.servers);
+  const employees = useGameStore((s) => s.game.employees);
+  const research = useGameStore((s) => s.game.research);
 
   const hasTraining = models.some((m) => m.status === 'training');
   const hasReadyModel = models.some((m) => m.status === 'ready');
   const hasFaulted = servers.some((s) => s.status === 'faulted');
+  const hasResignationRisk = employees.some((e) => e.resignationWarningDays > 0);
+  const hasActiveResearch = research.activeProjects.length > 0;
 
   return (
     <nav
-      className="z-20 flex w-[72px] shrink-0 flex-col gap-1 border-r border-dc-border bg-dc-surface/90 p-1.5 backdrop-blur-md lg:w-44 lg:p-2"
+      className="z-20 flex w-[72px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-dc-border bg-dc-surface/90 p-1.5 backdrop-blur-md lg:w-44 lg:p-2"
       aria-label={t('app.title', undefined, locale)}
     >
       {NAV_ITEMS.map((item) => {
@@ -55,14 +63,16 @@ export function Sidebar() {
         const showDot =
           (item.id === 'ai' && (hasTraining || hasReadyModel)) ||
           (item.id === 'hardware' && hasFaulted) ||
-          (item.id === 'clients' && offers.length > 0 && models.some((m) => m.status === 'published'));
+          (item.id === 'clients' && offers.length > 0 && models.some((m) => m.status === 'published')) ||
+          (item.id === 'staff' && hasResignationRisk) ||
+          (item.id === 'research' && hasActiveResearch);
 
         const dotColor =
-          item.id === 'hardware'
+          item.id === 'hardware' || item.id === 'staff'
             ? 'bg-dc-danger'
             : item.id === 'ai' && hasReadyModel
               ? 'bg-dc-money'
-              : item.id === 'ai'
+              : item.id === 'ai' || item.id === 'research'
                 ? 'bg-dc-ai animate-pulse'
                 : 'bg-dc-money';
 

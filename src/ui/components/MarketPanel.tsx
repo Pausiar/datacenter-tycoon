@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, Trophy } from 'lucide-react';
+import { getRivalDefById } from '@/data';
 import { formatPercent, t } from '@/i18n';
 import type { RivalState } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
@@ -8,6 +9,8 @@ import { getBestPublishedModel, getPlayerPriceIndex } from '../utils/simHelpers'
 import { DonutChart, MultiLineChart } from './Charts';
 import { ModalShell } from './ModalShell';
 import { StatBar } from './StatBar';
+
+const PLAYER_COLOR = '#22C55E';
 
 export function MarketPanel() {
   const game = useGameStore((s) => s.game);
@@ -22,7 +25,7 @@ export function MarketPanel() {
       id: 'player',
       name: game.companyName,
       isPlayer: true,
-      color: '#22C55E',
+      color: PLAYER_COLOR,
       modelName: bestModel ? `${bestModel.name} (${bestModel.size})` : '-',
       quality: playerQuality,
       sharePct: game.playerMarketSharePct,
@@ -37,7 +40,7 @@ export function MarketPanel() {
       id: r.id,
       name: r.name,
       isPlayer: false,
-      color: r.color,
+      color: getRivalDefById(r.id).color,
       modelName: r.modelName,
       quality: r.quality,
       sharePct: r.marketSharePct,
@@ -64,20 +67,21 @@ export function MarketPanel() {
     {
       id: 'player',
       label: game.companyName,
-      color: '#22C55E',
+      color: PLAYER_COLOR,
       values: history.map((pt) => pt.playerSharePct),
       strokeWidth: 2.5,
     },
     ...game.rivals.map((r) => ({
       id: r.id,
       label: r.name,
-      color: r.color,
+      color: getRivalDefById(r.id).color,
       values: history.map((pt) => pt.rivals[r.id] ?? 0),
       strokeWidth: 1.75,
     })),
   ];
 
   const selectedRival = game.rivals.find((r) => r.id === selectedRivalId) ?? game.rivals[0] ?? null;
+  const selectedRivalColor = selectedRival ? getRivalDefById(selectedRival.id).color : PLAYER_COLOR;
 
   return (
     <ModalShell
@@ -87,30 +91,30 @@ export function MarketPanel() {
       size="full"
       onClose={closeModal}
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* Charts row */}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-4 lg:col-span-5">
-            <h3 className="mb-3 text-xs font-semibold text-dc-text">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-3 lg:col-span-5">
+            <h3 className="mb-2 text-xs font-semibold text-dc-text">
               {t('market.shareChart', undefined, game.locale)}
             </h3>
             <DonutChart
               slices={donutSlices}
-              size={156}
-              strokeWidth={22}
+              size={140}
+              strokeWidth={20}
               centerTop={formatPercent(game.playerMarketSharePct, game.locale, 1)}
               centerBottom={t('market.playerBadge', undefined, game.locale)}
             />
           </div>
 
-          <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-4 lg:col-span-7">
-            <h3 className="mb-3 text-xs font-semibold text-dc-text">
+          <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-3 lg:col-span-7">
+            <h3 className="mb-2 text-xs font-semibold text-dc-text">
               {t('market.historyChart', undefined, game.locale)}
             </h3>
             <MultiLineChart
               series={lineSeries}
               labels={lineLabels}
-              height={155}
+              height={145}
               minY={0}
               maxY={45}
               formatY={(v) => `${v.toFixed(0)}%`}
@@ -150,8 +154,8 @@ export function MarketPanel() {
                             : 'cursor-pointer hover:bg-dc-active/40'
                       }`}
                     >
-                      <td className="px-3 py-2.5 text-dc-muted">{idx + 1}</td>
-                      <td className="px-3 py-2.5 font-sans">
+                      <td className="px-2.5 py-2 text-dc-muted">{idx + 1}</td>
+                      <td className="px-2.5 py-2 font-sans">
                         <div className="flex items-center gap-2">
                           <span
                             className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -165,14 +169,14 @@ export function MarketPanel() {
                           )}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 text-dc-muted">{row.modelName}</td>
-                      <td className="px-3 py-2.5 text-right text-dc-compute">
+                      <td className="px-2.5 py-2 text-dc-muted">{row.modelName}</td>
+                      <td className="px-2.5 py-2 text-right text-dc-compute">
                         {row.quality.toFixed(1)}
                       </td>
-                      <td className="px-3 py-2.5 text-right font-semibold text-dc-text">
+                      <td className="px-2.5 py-2 text-right font-semibold text-dc-text">
                         {formatPercent(row.sharePct, game.locale, 1)}
                       </td>
-                      <td className="px-3 py-2.5 text-right">
+                      <td className="px-2.5 py-2 text-right">
                         <span
                           className={`inline-flex items-center gap-0.5 ${
                             delta > 0.05
@@ -204,11 +208,11 @@ export function MarketPanel() {
 
           {/* Rival detail card */}
           {selectedRival && (
-            <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-4 lg:col-span-4">
-              <div className="flex items-center gap-2.5 border-b border-dc-border pb-3">
+            <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-3.5 lg:col-span-4">
+              <div className="flex items-center gap-2.5 border-b border-dc-border pb-2.5">
                 <span
                   className="h-4 w-4 rounded"
-                  style={{ backgroundColor: selectedRival.color }}
+                  style={{ backgroundColor: selectedRivalColor }}
                 />
                 <div>
                   <h4 className="text-sm font-bold text-dc-text">{selectedRival.name}</h4>

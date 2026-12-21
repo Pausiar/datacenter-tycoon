@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
+  ArrowRightLeft,
   Boxes,
   Copy,
   Cpu,
+  PackageOpen,
   Plus,
   Server,
   ShoppingCart,
@@ -36,6 +38,8 @@ export function HardwarePanel() {
 
   const [tab, setTab] = useState<HardwareTab>('servers');
   const [shopSlot, setShopSlot] = useState<ComponentSlot | 'all'>('gpu');
+  const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
+  const [confirmDisassembleId, setConfirmDisassembleId] = useState<string | null>(null);
 
   const clusters = useMemo(
     () => engines.cluster?.buildClusterGroups(game) ?? buildClusterGroupsPreview(game),
@@ -144,6 +148,34 @@ export function HardwarePanel() {
                     : server.status === 'throttled'
                       ? 'border-dc-energy/50 bg-dc-energy/15 text-dc-energy'
                       : 'border-dc-money/40 bg-dc-money/15 text-dc-money';
+                const serverU = server.stats.rackUnits || 0;
+                const moveOptions = game.racks
+                  .filter(
+                    (r) =>
+                      r.id !== server.rackId &&
+                      Boolean(game.facilities[r.facilityId]?.unlocked),
+                  )
+                  .map((r) => {
+                    const used =
+                      engines.cluster?.getRackUsedUnits(game, r.id) ??
+                      getRackUsedUnitsPreview(game, r.id);
+                    return {
+                      rack: r,
+                      freeU: Math.max(0, r.capacityU - used),
+                    };
+                  });
+                const firstFitRack =
+                  moveOptions.find((opt) => opt.freeU >= serverU)?.rack.id ?? '';
+                const selectedTargetRackId =
+                  moveTargets[server.id] &&
+                  moveOptions.some((opt) => opt.rack.id === moveTargets[server.id])
+                    ? moveTargets[server.id]
+                    : firstFitRack;
+                const selectedTargetOpt = moveOptions.find(
+                  (opt) => opt.rack.id === selectedTargetRackId,
+                );
+                const canMove = Boolean(selectedTargetOpt && selectedTargetOpt.freeU >= serverU);
+                const isConfirmingDisassemble = confirmDisassembleId === server.id;
 
                 return (
                   <div
@@ -260,6 +292,97 @@ export function HardwarePanel() {
                           )
                         )}
                       </div>
+                    </div>
+
+                    {/* Move to rack & Disassemble (100% parts returned) */}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-dc-border/60 pt-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {moveOptions.length > 0 ? (
+                          <>
+                            <select
+                              value={selectedTargetRackId}
+                              onChange={(e) =>
+                                setMoveTargets((prev) => ({
+                                  ...prev,
+                                  [server.id]: e.target.value,
+                                }))
+                              }
+                              aria-label={t('hardware.moveToRack', undefined, game.locale)}
+                              className="min-w-0 max-w-[200px] flex-1 rounded-md border border-dc-border bg-dc-surface px-2 py-1 text-[10px] text-dc-text outline-none focus:border-dc-compute"
+                            >
+                              {moveOptions.map((opt) => (
+                                <option
+                                  key={opt.rack.id}
+                                  value={opt.rack.id}
+                                  disabled={opt.freeU < serverU}
+                                >
+                                  {opt.rack.label} ·{' '}
+                                  {t(getFacilityDefById(opt.rack.facilityId).nameKey, undefined, game.locale)}{' '}
+                                  ({t('hardware.freeU', { free: opt.freeU }, game.locale)})
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={!canMove}
+                              onClick={() => {
+                                if (!selectedTargetOpt) return;
+                                dispatchAction({
+                                  type: 'MOVE_SERVER_TO_RACK',
+                                  serverId: server.id,
+                                  targetFacilityId: selectedTargetOpt.rack.facilityId,
+                                  targetRackId: selectedTargetOpt.rack.id,
+                                });
+                              }}
+                              className="flex shrink-0 items-center gap-1 rounded-md border border-dc-compute/50 bg-dc-compute/15 px-2 py-1 text-[10px] font-medium text-dc-compute transition hover:bg-dc-compute/25 disabled:opacity-40"
+                            >
+                              <ArrowRightLeft className="h-3 w-3" />
+                              <span>{t('hardware.moveButton', undefined, game.locale)}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <span className="truncate text-[10px] text-dc-muted">
+                            {t('hardware.noAvailableRack', { units: serverU }, game.locale)}
+                          </span>
+                        )}
+                      </div>
+
+                      {!isConfirmingDisassemble ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDisassembleId(server.id)}
+                          title={t('hardware.disassembleHint', undefined, game.locale)}
+                          className="flex shrink-0 items-center gap-1 rounded-md border border-dc-energy/50 bg-dc-energy/10 px-2 py-1 text-[10px] font-medium text-dc-energy transition hover:bg-dc-energy/20"
+                        >
+                          <PackageOpen className="h-3 w-3" />
+                          <span>{t('hardware.disassemble', undefined, game.locale)}</span>
+                        </button>
+                      ) : (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDisassembleId(null)}
+                            className="rounded border border-dc-border px-1.5 py-1 text-[10px] text-dc-muted hover:text-dc-text"
+                          >
+                            {t('common.cancel', undefined, game.locale)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dispatchAction({
+                                type: 'DISASSEMBLE_SERVER',
+                                serverId: server.id,
+                              });
+                              setConfirmDisassembleId(null);
+                            }}
+                            title={t('hardware.disassembleHint', undefined, game.locale)}
+                            className="flex items-center gap-1 rounded bg-dc-energy px-2 py-1 text-[10px] font-semibold text-dc-bg hover:brightness-110"
+                          >
+                            <PackageOpen className="h-3 w-3" />
+                            <span>{t('common.confirm', undefined, game.locale)} (100%)</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

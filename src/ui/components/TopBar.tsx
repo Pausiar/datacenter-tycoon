@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
 import {
+  AlertTriangle,
   Bell,
   Clock,
   Cpu,
   FastForward,
+  FlaskConical,
   Pause,
   Play,
   Settings,
@@ -39,6 +41,7 @@ export function TopBar() {
   const speed = useGameStore((s) => s.speed);
   const setSpeed = useGameStore((s) => s.setSpeed);
   const openModal = useGameStore((s) => s.openModal);
+  const openEventModal = useGameStore((s) => s.openEventModal);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const [notifOpen, setNotifOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -62,7 +65,12 @@ export function TopBar() {
   const acc = game.economy.dayAccumulator;
   const liveIncome = acc.apiRevenueEur + acc.contractsRevenueEur + acc.hardwareSalesEur;
   const liveExpense =
-    acc.electricityCostEur + acc.maintenanceCostEur + acc.rentCostEur + acc.capexEur;
+    acc.electricityCostEur +
+    acc.maintenanceCostEur +
+    acc.rentCostEur +
+    (acc.salaryCostEur ?? 0) +
+    (acc.researchCostEur ?? 0) +
+    acc.capexEur;
   const lastSummary = game.economy.lastDaySummary;
   const dailyIncome =
     liveIncome > 0 || !lastSummary
@@ -71,8 +79,19 @@ export function TopBar() {
   const dailyExpense =
     liveExpense > 0 || !lastSummary
       ? liveExpense
-      : lastSummary.electricityCostEur + lastSummary.maintenanceCostEur + lastSummary.rentCostEur;
+      : lastSummary.electricityCostEur +
+        lastSummary.maintenanceCostEur +
+        lastSummary.rentCostEur +
+        (lastSummary.salaryCostEur ?? 0) +
+        (lastSummary.researchCostEur ?? 0);
   const dailyProfit = lastSummary ? lastSummary.netProfitEur : dailyIncome - dailyExpense;
+
+  const activeEvents = game.events.activeEvents.filter((e) => !e.resolved);
+  const hasDangerEvent = activeEvents.some((e) => e.severity === 'danger');
+  const activeResearch = game.research.activeProjects[0] ?? null;
+  const activeResearchPct = activeResearch
+    ? Math.min(100, Math.round((activeResearch.progressDays / Math.max(1, activeResearch.durationDays)) * 100))
+    : 0;
 
   const tempTone =
     tel.temperatureC > 38
@@ -223,6 +242,40 @@ export function TopBar() {
           <Thermometer className="h-3.5 w-3.5" />
           <span>{formatTempC(tel.temperatureC, game.locale)}</span>
         </button>
+
+        {/* Active R&D micro-pill */}
+        {activeResearch && (
+          <button
+            type="button"
+            onClick={() => openModal('research')}
+            className="hidden shrink-0 items-center gap-1.5 rounded-lg border border-dc-ai/50 bg-dc-ai/15 px-2 py-1 text-[11px] font-mono tabular-nums text-dc-ai transition hover:bg-dc-ai/25 md:flex"
+            title={t('hud.rpRate', { rate: game.research.dailyRpRate.toFixed(1) }, game.locale)}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>{t('hud.researching', undefined, game.locale)} {activeResearchPct}%</span>
+          </button>
+        )}
+
+        {/* Active Events Alert Pill */}
+        {activeEvents.length > 0 && (
+          <button
+            type="button"
+            onClick={() => openEventModal(activeEvents[0].id)}
+            className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition hover:brightness-110 ${
+              hasDangerEvent
+                ? 'animate-pulse border-dc-danger/70 bg-dc-danger/20 text-dc-danger'
+                : 'border-dc-energy/60 bg-dc-energy/15 text-dc-energy'
+            }`}
+            title={t('hud.activeEvent', undefined, game.locale)}
+          >
+            <AlertTriangle className="h-3.5 w-3.5" />
+            <span className="whitespace-nowrap">
+              {activeEvents.length === 1
+                ? t('hud.activeEvent', undefined, game.locale)
+                : t('hud.activeEvents', { count: activeEvents.length }, game.locale)}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Right actions: Notifications + Settings */}

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   Globe,
@@ -122,6 +123,46 @@ export function SettingsModal() {
           </div>
         </div>
 
+        {/* Dynamic Events Toggle */}
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-dc-border bg-dc-bg/70 p-4">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-dc-energy" />
+            <div>
+              <span className="block text-xs font-medium text-dc-text">
+                {t('settings.eventsEnabled', undefined, game.locale)}
+              </span>
+              <span className="mt-0.5 block text-[11px] text-dc-muted">
+                {t('settings.eventsEnabledDesc', undefined, game.locale)}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={game.events.enabled}
+            aria-label={t('settings.eventsEnabled', undefined, game.locale)}
+            onClick={() =>
+              dispatchAction({
+                type: 'SET_EVENTS_ENABLED',
+                enabled: !game.events.enabled,
+              })
+            }
+            className={`relative h-6 w-11 shrink-0 rounded-full border transition ${
+              game.events.enabled
+                ? 'border-dc-money bg-dc-money/30'
+                : 'border-dc-border bg-dc-surface'
+            }`}
+          >
+            <span
+              className={`block h-4 w-4 rounded-full transition-transform ${
+                game.events.enabled
+                  ? 'translate-x-5 bg-dc-money'
+                  : 'translate-x-1 bg-dc-muted'
+              }`}
+            />
+          </button>
+        </div>
+
         {/* Save / Export / Import */}
         <div className="space-y-3 rounded-xl border border-dc-border bg-dc-bg/70 p-4">
           <div className="flex items-center justify-between text-xs">
@@ -222,7 +263,7 @@ export function SettingsModal() {
 
         {/* Credits */}
         <div className="border-t border-dc-border pt-3 text-center font-mono text-[10px] text-dc-muted">
-          {t('app.title', undefined, game.locale)} · v0.1 MVP · {t('app.subtitle', undefined, game.locale)}
+          {t('app.title', undefined, game.locale)} · v0.2 · {t('app.subtitle', undefined, game.locale)}
         </div>
       </div>
     </ModalShell>

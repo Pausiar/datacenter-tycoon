@@ -1,15 +1,32 @@
-import { ArrowUpRight, Building2, Flame, Layers, Zap } from 'lucide-react';
-import { getFacilityDefById } from '@/data';
+import {
+  ArrowUpRight,
+  BatteryCharging,
+  Building2,
+  Flame,
+  Layers,
+  Lock,
+  Zap,
+  ZapOff,
+} from 'lucide-react';
+import { FACILITY_DEFINITIONS, getFacilityDefById } from '@/data';
 import { formatCurrencyEUR, formatPowerKw, formatPue, t } from '@/i18n';
+import type { FacilityId } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
 import type { OverlayMode } from '../store/useGameStore';
 import { tr } from '../utils/i18nHelper';
+
+const ROOM_SHORT_KEY: Record<FacilityId, string> = {
+  garage: 'facilityCard.roomShort.garage',
+  'nave-b1': 'facilityCard.roomShort.naveB1',
+  'office-c': 'facilityCard.roomShort.officeC',
+};
 
 export function FacilityCard() {
   const game = useGameStore((s) => s.game);
   const overlayMode = useGameStore((s) => s.overlayMode);
   const setOverlayMode = useGameStore((s) => s.setOverlayMode);
   const openModal = useGameStore((s) => s.openModal);
+  const switchFacility = useGameStore((s) => s.switchFacility);
 
   const facility = game.facilities[game.activeFacilityId];
   const def = getFacilityDefById(game.activeFacilityId);
@@ -17,6 +34,7 @@ export function FacilityCard() {
   const coolingUtil =
     tel.coolingCapacityKw > 0 ? Math.min(100, (tel.heatInputKw / tel.coolingCapacityKw) * 100) : 0;
   const naveUnlocked = game.facilities['nave-b1'].unlocked;
+  const officeUnlocked = game.facilities['office-c'].unlocked;
 
   const overlays: Array<{ id: OverlayMode; label: string; icon: typeof Layers }> = [
     {
@@ -36,17 +54,62 @@ export function FacilityCard() {
     },
   ];
 
+  const expandLabel = !naveUnlocked
+    ? t('facilityCard.expand', undefined, game.locale)
+    : !officeUnlocked
+      ? t('facilityCard.expandOfficeC', undefined, game.locale)
+      : t('facilities.title', undefined, game.locale);
+
   return (
-    <div className="pointer-events-auto w-64 rounded-xl border border-dc-border bg-dc-surface/92 p-3 shadow-xl shadow-black/40 backdrop-blur-md">
+    <div className="pointer-events-auto w-72 rounded-xl border border-dc-border bg-dc-surface/92 p-3 shadow-xl shadow-black/40 backdrop-blur-md">
+      {/* Quick multi-room switcher */}
+      <div
+        className="mb-2.5 grid grid-cols-3 gap-1 rounded-lg border border-dc-border bg-dc-bg/85 p-0.5"
+        aria-label={t('facilities.quickSwitch', undefined, game.locale)}
+      >
+        {FACILITY_DEFINITIONS.map((roomDef) => {
+          const room = game.facilities[roomDef.id];
+          const isCurrent = game.activeFacilityId === roomDef.id;
+          const outage = room.telemetry.powerOutageActive;
+          return (
+            <button
+              key={roomDef.id}
+              type="button"
+              onClick={() => (room.unlocked ? switchFacility(roomDef.id) : openModal('facilities'))}
+              title={t(roomDef.nameKey, undefined, game.locale)}
+              className={`flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium transition ${
+                isCurrent
+                  ? 'bg-dc-compute/25 text-dc-compute ring-1 ring-dc-compute/40'
+                  : room.unlocked
+                    ? 'text-dc-muted hover:bg-dc-active hover:text-dc-text'
+                    : 'text-dc-muted/55 hover:bg-dc-active/60 hover:text-dc-muted'
+              }`}
+            >
+              {!room.unlocked && <Lock className="h-2.5 w-2.5 shrink-0" />}
+              {outage && <ZapOff className="h-2.5 w-2.5 shrink-0 text-dc-danger" />}
+              <span className="truncate">{t(ROOM_SHORT_KEY[roomDef.id], undefined, game.locale)}</span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-dc-border bg-dc-active text-dc-compute">
             <Building2 className="h-3.5 w-3.5" />
           </div>
           <div className="min-w-0">
-            <h3 className="truncate text-xs font-semibold text-dc-text">
-              {t(def.nameKey, undefined, game.locale)}
-            </h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-xs font-semibold text-dc-text">
+                {t(def.nameKey, undefined, game.locale)}
+              </h3>
+              {tel.powerOutageActive && (
+                <span className="inline-flex shrink-0 animate-pulse items-center gap-0.5 rounded bg-dc-danger/25 px-1.5 py-0.5 text-[9px] font-bold text-dc-danger">
+                  <ZapOff className="h-2.5 w-2.5" />
+                  !
+                </span>
+              )}
+            </div>
             <p className="font-mono text-[10px] text-dc-muted">
               {t('facilityCard.area', { sqm: def.areaSqm }, game.locale)} ·{' '}
               {t(
@@ -59,7 +122,14 @@ export function FacilityCard() {
         </div>
       </div>
 
-      <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+      {tel.powerOutageActive && (
+        <div className="mt-2 flex items-center gap-1.5 rounded-md border border-dc-danger/60 bg-dc-danger/15 px-2 py-1 text-[10px] font-semibold text-dc-danger">
+          <ZapOff className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('facilities.powerOutage', undefined, game.locale)}</span>
+        </div>
+      )}
+
+      <div className="mt-2.5 grid grid-cols-3 gap-1.5 font-mono text-[11px]">
         <div className="rounded-md border border-dc-border/70 bg-dc-bg/65 px-2 py-1">
           <span className="block text-[9px] uppercase text-dc-muted">{t('hud.pue', undefined, game.locale)}</span>
           <span className="font-semibold tabular-nums text-dc-compute">
@@ -82,6 +152,26 @@ export function FacilityCard() {
             {Math.round(coolingUtil)}%
           </span>
         </div>
+        <div
+          className="rounded-md border border-dc-border/70 bg-dc-bg/65 px-2 py-1"
+          title={
+            tel.upsBackupKw > 0
+              ? t('facilities.upsAutonomy', { hours: Math.round(tel.upsAutonomyHours) }, game.locale)
+              : t('facilities.upsNone', undefined, game.locale)
+          }
+        >
+          <span className="flex items-center gap-0.5 text-[9px] uppercase text-dc-muted">
+            <BatteryCharging className="h-2.5 w-2.5" />
+            UPS
+          </span>
+          <span
+            className={`font-semibold tabular-nums ${
+              tel.upsBackupKw > 0 ? 'text-dc-money' : 'text-dc-muted'
+            }`}
+          >
+            {tel.upsBackupKw > 0 ? `${Math.round(tel.upsBackupKw)}kW` : '0kW'}
+          </span>
+        </div>
       </div>
 
       {overlayMode === 'power' && (
@@ -93,6 +183,12 @@ export function FacilityCard() {
           <div className="flex justify-between">
             <span>HVAC</span>
             <span>{formatPowerKw(tel.hvacPowerKw, game.locale)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span>UPS</span>
+            <span>
+              {formatPowerKw(tel.upsBackupKw, game.locale)} ({Math.round(tel.upsAutonomyHours)}h)
+            </span>
           </div>
           <div className="flex justify-between border-t border-dc-energy/30 pt-0.5 font-semibold">
             <span>{t('hud.power', undefined, game.locale)}</span>
@@ -135,12 +231,8 @@ export function FacilityCard() {
         onClick={() => openModal('facilities')}
         className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg border border-dc-compute/40 bg-dc-compute/10 px-2 py-1.5 text-[11px] font-medium text-dc-compute transition hover:bg-dc-compute/20"
       >
-        <span>
-          {naveUnlocked
-            ? t('facilities.title', undefined, game.locale)
-            : tr('facilityCard.expand', 'Ampliar a Nave B-1', 'Expand to Hall B-1', undefined, game.locale)}
-        </span>
-        <ArrowUpRight className="h-3.5 w-3.5" />
+        <span className="truncate">{expandLabel}</span>
+        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
       </button>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BrainCircuit,
   CheckCircle2,
@@ -60,14 +60,35 @@ export function AIProjectsPanel() {
     game.servers.filter((s) => s.status !== 'faulted').map((s) => s.id),
   );
   const [publishTier, setPublishTier] = useState<ApiPriceTier>('standard');
-  const logEndRef = useRef<HTMLDivElement | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoFollowRef = useRef<boolean>(true);
+  const prevModelIdRef = useRef<string | null>(null);
 
   const selectedModel =
     game.models.find((m) => m.id === selectedModelId) ?? game.models[0] ?? null;
 
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [selectedModel?.logs.length]);
+  useLayoutEffect(() => {
+    const el = logContainerRef.current;
+    if (!el || !selectedModel) return;
+    const modelChanged = prevModelIdRef.current !== selectedModel.id;
+    prevModelIdRef.current = selectedModel.id;
+    if (modelChanged) {
+      autoFollowRef.current = true;
+    }
+    if (autoFollowRef.current) {
+      if (typeof el.scrollTo === 'function') {
+        el.scrollTo({ top: el.scrollHeight, behavior: 'auto' });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [selectedModel?.id, selectedModel?.logs.length]);
+
+  const handleLogScroll = () => {
+    const el = logContainerRef.current;
+    if (!el) return;
+    autoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+  };
 
   const sizeCfg = getModelSizeConfig(size);
   const previewQuality = useMemo(() => {
@@ -234,18 +255,25 @@ export function AIProjectsPanel() {
                   <span className="mb-1.5 block text-xs text-dc-muted">
                     {t('ai.size', undefined, game.locale)}
                   </span>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                     {MODEL_SIZE_CONFIGS.map((cfg) => {
                       const active = size === cfg.size;
+                      const locked = Boolean(
+                        cfg.requiresResearchId &&
+                          !game.research.unlockedNodeIds.includes(cfg.requiresResearchId),
+                      );
                       return (
                         <button
                           key={cfg.size}
                           type="button"
+                          disabled={locked}
                           onClick={() => setSize(cfg.size)}
                           className={`rounded-lg border p-2.5 text-left transition ${
-                            active
-                              ? 'border-dc-ai bg-dc-ai/20 text-dc-text'
-                              : 'border-dc-border bg-dc-surface text-dc-muted hover:text-dc-text'
+                            locked
+                              ? 'cursor-not-allowed border-dc-border/50 bg-dc-bg/40 opacity-50'
+                              : active
+                                ? 'border-dc-ai bg-dc-ai/20 text-dc-text'
+                                : 'border-dc-border bg-dc-surface text-dc-muted hover:text-dc-text'
                           }`}
                         >
                           <div className="text-xs font-semibold text-dc-text">
@@ -525,21 +553,42 @@ export function AIProjectsPanel() {
                       {t('ai.logs.entries', { count: selectedModel.logs.length }, game.locale)}
                     </span>
                   </div>
-                  <div className="max-h-72 flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">
+                  <div
+                    ref={logContainerRef}
+                    onScroll={handleLogScroll}
+                    className="max-h-72 flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed"
+                  >
                     {selectedModel.logs.length === 0 ? (
                       <span className="text-dc-muted">...</span>
                     ) : (
-                      selectedModel.logs.map((entry) => (
-                        <div key={entry.id} className="text-dc-text/90">
-                          <span className="text-dc-muted">
-                            [{formatGameTime({ tickInDay: entry.tickInDay, minutesPerTick: game.clock.minutesPerTick })}]
-                          </span>{' '}
-                          <span className="text-dc-ai">[{entry.phase}]</span>{' '}
-                          <span>{tr(entry.code, entry.code, entry.code, entry.params, game.locale)}</span>
-                        </div>
-                      ))
+                      selectedModel.logs.map((entry) => {
+                        const resolvedParams =
+                          entry.code === 'log.trainingStarted' && entry.params
+                            ? (() => {
+                                const datasetKey =
+                                  typeof entry.params.datasetKey === 'string' && entry.params.datasetKey.length > 0
+                                    ? entry.params.datasetKey
+                                    : entry.params.dataset !== undefined
+                                      ? getDatasetById(String(entry.params.dataset))?.nameKey
+                                      : undefined;
+                                if (!datasetKey) return entry.params;
+                                return {
+                                  ...entry.params,
+                                  dataset: t(datasetKey, undefined, game.locale),
+                                };
+                              })()
+                            : entry.params;
+                        return (
+                          <div key={entry.id} className="text-dc-text/90">
+                            <span className="text-dc-muted">
+                              [{formatGameTime({ tickInDay: entry.tickInDay, minutesPerTick: game.clock.minutesPerTick })}]
+                            </span>{' '}
+                            <span className="text-dc-ai">[{entry.phase}]</span>{' '}
+                            <span>{tr(entry.code, entry.code, entry.code, resolvedParams, game.locale)}</span>
+                          </div>
+                        );
+                      })
                     )}
-                    <div ref={logEndRef} />
                   </div>
                 </div>
               </div>
