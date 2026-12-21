@@ -8,6 +8,7 @@ import {
   Minus,
   Save,
   Server,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { getComponentById, getComponentsBySlot, getFacilityDefById } from '@/data';
@@ -31,11 +32,15 @@ import { tr } from '../utils/i18nHelper';
 import {
   evaluateServerBuildPreview,
   getRackUsedUnitsPreview,
+  isFloorStandRack,
 } from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
 
+const AUTO_FLOOR_TARGET = '__auto_floor__';
+
 interface ServerAssemblyModalProps {
   ServerCutawayCanvas: ComponentType<ServerCutawayCanvasProps>;
+  editingServerId?: string | null;
 }
 
 const SLOT_TO_SPEC_KEY: Record<ComponentSlot, keyof ServerBuildSpec> = {
@@ -104,41 +109,90 @@ function getComponentSpecsLine(part: HardwareComponent, locale: 'es' | 'en'): st
   return specs;
 }
 
-export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModalProps) {
+function countSpecParts(spec: ServerBuildSpec): Map<string, number> {
+  const map = new Map<string, number>();
+  const add = (id: string | null, qty: number) => {
+    if (!id || qty <= 0) return;
+    map.set(id, (map.get(id) ?? 0) + qty);
+  };
+  add(spec.chassisId, 1);
+  add(spec.motherboardId, 1);
+  add(spec.cpuId, spec.cpuCount);
+  add(spec.ramId, spec.ramCount);
+  add(spec.gpuId, spec.gpuCount);
+  add(spec.storageId, spec.storageCount);
+  add(spec.psuId, spec.psuCount);
+  add(spec.coolingId, 1);
+  add(spec.networkId, 1);
+  return map;
+}
+
+function isSlotStrippable(slot: ComponentSlot, spec: ServerBuildSpec): boolean {
+  if (slot === 'network') return Boolean(spec.networkId);
+  if (slot === 'gpu') return Boolean(spec.gpuId && spec.gpuCount > 0);
+  if (slot === 'cpu') return Boolean(spec.cpuId && spec.cpuCount > 1);
+  if (slot === 'ram') return Boolean(spec.ramId && spec.ramCount > 1);
+  if (slot === 'storage') return Boolean(spec.storageId && spec.storageCount > 1);
+  if (slot === 'psu') return Boolean(spec.psuId && spec.psuCount > 1);
+  return false;
+}
+
+export function ServerAssemblyModal({
+  ServerCutawayCanvas,
+  editingServerId: editingServerIdProp,
+}: ServerAssemblyModalProps) {
   const game = useGameStore((s) => s.game);
   const closeModal = useGameStore((s) => s.closeModal);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const selectedRackId = useGameStore((s) => s.selectedRackId);
   const assemblyTemplateId = useGameStore((s) => s.assemblyTemplateId);
+  const storeEditingServerId = useGameStore((s) => s.editingServerId);
   const engines = useGameEngines();
 
+  const resolvedEditingServerId = editingServerIdProp ?? storeEditingServerId;
+  const editingServer = resolvedEditingServerId
+    ? game.servers.find((s) => s.id === resolvedEditingServerId) ?? null
+    : null;
+  const isEditMode = Boolean(editingServer);
+
   const [tab, setTab] = useState<'build' | 'templates'>(
-    assemblyTemplateId ? 'templates' : 'build',
+    !isEditMode && assemblyTemplateId ? 'templates' : 'build',
   );
   const [activeSlot, setActiveSlot] = useState<ComponentSlot>('chassis');
   const [spec, setSpec] = useState<ServerBuildSpec>(() => {
+    if (editingServer) return { ...editingServer.spec };
     if (assemblyTemplateId) {
       const tpl = game.templates.find((item) => item.id === assemblyTemplateId);
       if (tpl) return { ...tpl.spec };
     }
     return createStarterBuildSpec();
   });
-  const [serverName, setServerName] = useState(() => `AI-NODE-${String(game.nextIds.server).padStart(3, '0')}`);
+  const [serverName, setServerName] = useState(() =>
+    editingServer
+      ? editingServer.name
+      : `AI-NODE-${String(game.nextIds.server).padStart(3, '0')}`,
+  );
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState(() => `Plano-${game.nextIds.template}`);
   const [buyMissingParts, setBuyMissingParts] = useState(true);
   const [targetRackId, setTargetRackId] = useState<string>(() => {
+    if (editingServer) return editingServer.rackId;
     if (selectedRackId && game.racks.some((r) => r.id === selectedRackId)) {
       return selectedRackId;
     }
-    return (
-      game.racks.find((r) => r.facilityId === game.activeFacilityId)?.id ??
-      game.racks[0]?.id ??
-      ''
-    );
+    const activeFacilityRacks = game.racks.filter((r) => r.facilityId === game.activeFacilityId);
+    if (activeFacilityRacks.length === 0) return AUTO_FLOOR_TARGET;
+    return activeFacilityRacks[0].id;
   });
 
   useEffect(() => {
+    if (editingServer) {
+      setSpec({ ...editingServer.spec });
+      setServerName(editingServer.name);
+      setTargetRackId(editingServer.rackId);
+      setTab('build');
+      return;
+    }
     if (assemblyTemplateId) {
       const tpl = game.templates.find((item) => item.id === assemblyTemplateId);
       if (tpl) {
@@ -146,7 +200,7 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
         setTab('templates');
       }
     }
-  }, [assemblyTemplateId, game.templates]);
+  }, [editingServer?.id, assemblyTemplateId, game.templates]);
 
   const evalResult = useMemo(() => {
     return engines.compatibility?.evaluateServerBuild(spec) ?? evaluateServerBuildPreview(spec);
@@ -174,39 +228,47 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
     return map;
   }, [evalResult.issues]);
 
-  const missingPartsCost = useMemo(() => {
-    const needed = new Map<string, number>();
-    const add = (id: string | null, qty: number) => {
-      if (!id || qty <= 0) return;
-      needed.set(id, (needed.get(id) ?? 0) + qty);
-    };
-    add(spec.chassisId, 1);
-    add(spec.motherboardId, 1);
-    add(spec.cpuId, spec.cpuCount);
-    add(spec.ramId, spec.ramCount);
-    add(spec.gpuId, spec.gpuCount);
-    add(spec.storageId, spec.storageCount);
-    add(spec.psuId, spec.psuCount);
-    add(spec.coolingId, 1);
-    add(spec.networkId, 1);
+  const partsDiff = useMemo(() => {
+    const needed = countSpecParts(spec);
+    const oldParts = editingServer ? countSpecParts(editingServer.spec) : new Map<string, number>();
 
-    let total = 0;
+    let returnedCount = 0;
+    const pool = new Map<string, number>();
+    for (const [id, qty] of Object.entries(game.inventory)) {
+      if (qty > 0) pool.set(id, qty);
+    }
+    for (const [id, oldQty] of oldParts.entries()) {
+      pool.set(id, (pool.get(id) ?? 0) + oldQty);
+      const nextQty = needed.get(id) ?? 0;
+      if (oldQty > nextQty) {
+        returnedCount += oldQty - nextQty;
+      }
+    }
+
+    let missingCostEur = 0;
     for (const [id, qty] of needed.entries()) {
-      const owned = game.inventory[id] ?? 0;
+      const owned = pool.get(id) ?? 0;
       const missing = Math.max(0, qty - owned);
       if (missing > 0) {
         const part = getComponentById(id);
-        total += (part?.priceEur ?? 0) * missing;
+        missingCostEur += (part?.priceEur ?? 0) * missing;
       }
     }
-    return total;
-  }, [spec, game.inventory]);
 
-  const selectedRack = game.racks.find((r) => r.id === targetRackId);
+    return { missingCostEur, returnedCount };
+  }, [spec, game.inventory, editingServer]);
+
+  const missingPartsCost = partsDiff.missingCostEur;
+  const isAutoFloorTarget = !isEditMode && targetRackId === AUTO_FLOOR_TARGET;
+  const selectedRack = isAutoFloorTarget
+    ? undefined
+    : game.racks.find((r) => r.id === targetRackId);
   const slotParts = getComponentsBySlot(activeSlot);
   const activeSpecKey = SLOT_TO_SPEC_KEY[activeSlot];
   const selectedPartId = spec[activeSpecKey] as string | null;
   const countMeta = COUNT_SLOTS[activeSlot];
+  const selectedChassis = getComponentById(spec.chassisId);
+  const isTowerChassis = selectedChassis?.formFactor === 'TOWER';
 
   const handleSelectPart = (partId: string | null) => {
     setSpec((prev) => {
@@ -261,14 +323,54 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
     });
   };
 
+  const handleStripSlotFromServer = (slot: ComponentSlot) => {
+    if (!editingServer) return;
+    const ok = dispatchAction({
+      type: 'STRIP_SERVER_PART',
+      serverId: editingServer.id,
+      slot,
+      sellDirectly: false,
+    });
+    if (ok) {
+      setSpec((prev) => {
+        const next = { ...prev };
+        if (slot === 'network') next.networkId = null;
+        if (slot === 'gpu') {
+          next.gpuCount = Math.max(0, next.gpuCount - 1);
+          if (next.gpuCount === 0) next.gpuId = null;
+        }
+        if (slot === 'cpu' && next.cpuCount > 1) next.cpuCount -= 1;
+        if (slot === 'ram' && next.ramCount > 1) next.ramCount -= 1;
+        if (slot === 'storage' && next.storageCount > 1) next.storageCount -= 1;
+        if (slot === 'psu' && next.psuCount > 1) next.psuCount -= 1;
+        return next;
+      });
+    }
+  };
+
   const handleAssemble = () => {
-    if (!selectedRack || !evalResult.valid) return;
+    if (!evalResult.valid) return;
+    if (editingServer) {
+      const ok = dispatchAction({
+        type: 'MODIFY_SERVER_PARTS',
+        serverId: editingServer.id,
+        nextSpec: spec,
+        buyMissingParts,
+      });
+      if (ok) {
+        closeModal();
+      }
+      return;
+    }
+
+    if (!isAutoFloorTarget && !selectedRack) return;
     const ok = dispatchAction({
       type: 'ASSEMBLE_SERVER',
       name: serverName.trim() || `AI-NODE-${game.nextIds.server}`,
       spec,
-      rackId: selectedRack.id,
-      facilityId: selectedRack.facilityId,
+      rackId: isAutoFloorTarget ? '' : selectedRack!.id,
+      facilityId: isAutoFloorTarget ? game.activeFacilityId : selectedRack!.facilityId,
+      autoPlaceOnFloor: isAutoFloorTarget,
       saveAsTemplate,
       templateName: saveAsTemplate ? templateName.trim() || `Plano-${game.nextIds.template}` : undefined,
       buyMissingParts,
@@ -289,12 +391,13 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
   };
 
   const handleDuplicateTemplate = (tplId: string) => {
-    if (!selectedRack) return;
+    if (!isAutoFloorTarget && !selectedRack) return;
     const ok = dispatchAction({
       type: 'DUPLICATE_FROM_TEMPLATE',
       templateId: tplId,
-      rackId: selectedRack.id,
-      facilityId: selectedRack.facilityId,
+      rackId: isAutoFloorTarget ? '' : selectedRack!.id,
+      facilityId: isAutoFloorTarget ? game.activeFacilityId : selectedRack!.facilityId,
+      autoPlaceOnFloor: isAutoFloorTarget,
       buyMissingParts,
     });
     if (ok) {
@@ -307,41 +410,53 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
 
   return (
     <ModalShell
-      title={t('assembly.title', undefined, game.locale)}
+      title={
+        isEditMode
+          ? t('assembly.editTitle', undefined, game.locale)
+          : t('assembly.title', undefined, game.locale)
+      }
       subtitle={`${formatCurrencyEUR(game.economy.balanceEur, game.locale)} · ${
-        selectedRack ? selectedRack.label : t('common.none', undefined, game.locale)
+        isAutoFloorTarget
+          ? t('assembly.autoPlaceFloor', undefined, game.locale)
+          : selectedRack
+            ? isFloorStandRack(selectedRack)
+              ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${selectedRack.label})`
+              : selectedRack.label
+            : t('common.none', undefined, game.locale)
       }`}
       icon={<Server className="h-4 w-4" />}
       size="full"
       onClose={closeModal}
       headerActions={
-        <div className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/80 p-0.5">
-          <button
-            type="button"
-            onClick={() => setTab('build')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              tab === 'build'
-                ? 'bg-dc-compute/20 text-dc-compute'
-                : 'text-dc-muted hover:text-dc-text'
-            }`}
-          >
-            {t('assembly.tab.build', undefined, game.locale)}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('templates')}
-            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              tab === 'templates'
-                ? 'bg-dc-ai/20 text-dc-ai'
-                : 'text-dc-muted hover:text-dc-text'
-            }`}
-          >
-            {t('assembly.tab.templates', undefined, game.locale)} ({game.templates.length})
-          </button>
-        </div>
+        !isEditMode ? (
+          <div className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/80 p-0.5">
+            <button
+              type="button"
+              onClick={() => setTab('build')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                tab === 'build'
+                  ? 'bg-dc-compute/20 text-dc-compute'
+                  : 'text-dc-muted hover:text-dc-text'
+              }`}
+            >
+              {t('assembly.tab.build', undefined, game.locale)}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('templates')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                tab === 'templates'
+                  ? 'bg-dc-ai/20 text-dc-ai'
+                  : 'text-dc-muted hover:text-dc-text'
+              }`}
+            >
+              {t('assembly.tab.templates', undefined, game.locale)} ({game.templates.length})
+            </button>
+          </div>
+        ) : undefined
       }
     >
-      {tab === 'templates' ? (
+      {tab === 'templates' && !isEditMode ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-3 rounded-lg border border-dc-border bg-dc-bg/60 p-3">
             <label className="flex items-center gap-2 text-xs text-dc-muted">
@@ -351,6 +466,9 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                 onChange={(e) => setTargetRackId(e.target.value)}
                 className="rounded border border-dc-border bg-dc-surface px-2.5 py-1 text-xs text-dc-text outline-none focus:border-dc-compute"
               >
+                <option value={AUTO_FLOOR_TARGET}>
+                  {t('assembly.autoPlaceFloorOption', undefined, game.locale)}
+                </option>
                 {game.racks.map((rack) => {
                   const used =
                     engines.cluster?.getRackUsedUnits(game, rack.id) ??
@@ -425,7 +543,7 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                     </button>
                     <button
                       type="button"
-                      disabled={!selectedRack}
+                      disabled={!isAutoFloorTarget && !selectedRack}
                       onClick={() => handleDuplicateTemplate(tpl.id)}
                       className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-dc-money/90 px-2.5 py-1.5 text-xs font-semibold text-dc-bg transition hover:bg-dc-money disabled:opacity-40"
                     >
@@ -450,42 +568,60 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                 const part = getComponentById(partId);
                 const cMeta = COUNT_SLOTS[slot];
                 const qty = cMeta ? spec[cMeta.key] : 1;
+                const canStripHere = Boolean(
+                  editingServer && isSlotStrippable(slot, editingServer.spec),
+                );
 
                 return (
-                  <button
+                  <div
                     key={slot}
-                    type="button"
-                    onClick={() => setActiveSlot(slot)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
+                    className={`flex w-full items-center gap-1 rounded-lg border px-2.5 py-1.5 transition ${
                       isSelected
                         ? 'border-dc-compute bg-dc-active text-dc-text'
                         : 'border-dc-border bg-dc-bg/65 text-dc-muted hover:border-dc-compute/40 hover:text-dc-text'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold leading-tight text-dc-text">
-                        {t(`slot.${slot}`, undefined, game.locale)}
+                    <button
+                      type="button"
+                      onClick={() => setActiveSlot(slot)}
+                      className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold leading-tight text-dc-text">
+                          {t(`slot.${slot}`, undefined, game.locale)}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-dc-muted">
+                          {part
+                            ? `${qty > 1 ? `${qty}× ` : ''}${part.brand} ${part.name}`
+                            : slot === 'network'
+                              ? t(
+                                  'assembly.integratedNic',
+                                  { gbps: mb?.integratedNicGbps ?? 1 },
+                                  game.locale,
+                                )
+                              : t('common.none', undefined, game.locale)}
+                        </div>
                       </div>
-                      <div className="truncate font-mono text-[10px] text-dc-muted">
-                        {part
-                          ? `${qty > 1 ? `${qty}× ` : ''}${part.brand} ${part.name}`
-                          : slot === 'network'
-                            ? t(
-                                'assembly.integratedNic',
-                                { gbps: mb?.integratedNicGbps ?? 1 },
-                                game.locale,
-                              )
-                            : t('common.none', undefined, game.locale)}
-                      </div>
-                    </div>
-                    {status === 'error' ? (
-                      <XCircle className="h-4 w-4 shrink-0 text-dc-danger" />
-                    ) : status === 'warning' ? (
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-dc-energy" />
-                    ) : (
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-dc-money" />
+                      {status === 'error' ? (
+                        <XCircle className="h-4 w-4 shrink-0 text-dc-danger" />
+                      ) : status === 'warning' ? (
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-dc-energy" />
+                      ) : (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-dc-money" />
+                      )}
+                    </button>
+                    {canStripHere && (
+                      <button
+                        type="button"
+                        onClick={() => handleStripSlotFromServer(slot)}
+                        title={t('hardware.stripPartTooltip', undefined, game.locale)}
+                        className="flex shrink-0 items-center gap-0.5 rounded border border-dc-energy/50 bg-dc-energy/15 px-1.5 py-0.5 text-[9px] font-semibold text-dc-energy transition hover:bg-dc-energy/25"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                        <span>{t('hardware.stripPart', undefined, game.locale)}</span>
+                      </button>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -713,47 +849,68 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
-                <input
-                  type="text"
-                  value={serverName}
-                  onChange={(e) => setServerName(e.target.value)}
-                  placeholder={t('assembly.serverName', undefined, game.locale)}
-                  className="w-40 rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-compute"
-                />
-                <select
-                  value={targetRackId}
-                  onChange={(e) => setTargetRackId(e.target.value)}
-                  className="rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-compute"
-                >
-                  {game.racks.map((rack) => {
-                    const used =
-                      engines.cluster?.getRackUsedUnits(game, rack.id) ??
-                      getRackUsedUnitsPreview(game, rack.id);
-                    return (
-                      <option key={rack.id} value={rack.id}>
-                        {rack.label} ({used}/{rack.capacityU}U)
+                {!isEditMode && (
+                  <>
+                    <input
+                      type="text"
+                      value={serverName}
+                      onChange={(e) => setServerName(e.target.value)}
+                      placeholder={t('assembly.serverName', undefined, game.locale)}
+                      className="w-40 rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-compute"
+                    />
+                    <select
+                      value={targetRackId}
+                      onChange={(e) => setTargetRackId(e.target.value)}
+                      className="rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-compute"
+                    >
+                      <option value={AUTO_FLOOR_TARGET}>
+                        {t('assembly.autoPlaceFloorOption', undefined, game.locale)}
                       </option>
-                    );
-                  })}
-                </select>
-                <label className="flex items-center gap-1.5 text-xs text-dc-muted">
-                  <input
-                    type="checkbox"
-                    checked={saveAsTemplate}
-                    onChange={(e) => setSaveAsTemplate(e.target.checked)}
-                    className="rounded border-dc-border bg-dc-bg accent-dc-ai"
-                  />
-                  <span>{t('assembly.saveAsTemplate', undefined, game.locale)}</span>
-                </label>
-                {saveAsTemplate && (
-                  <input
-                    type="text"
-                    value={templateName}
-                    onChange={(e) => setTemplateName(e.target.value)}
-                    placeholder={t('assembly.templateName', undefined, game.locale)}
-                    className="w-36 rounded-lg border border-dc-ai/50 bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-ai"
-                  />
+                      {game.racks.map((rack) => {
+                        const used =
+                          engines.cluster?.getRackUsedUnits(game, rack.id) ??
+                          getRackUsedUnitsPreview(game, rack.id);
+                        return (
+                          <option key={rack.id} value={rack.id}>
+                            {isFloorStandRack(rack)
+                              ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${rack.label})`
+                              : rack.label}{' '}
+                            ({used}/{rack.capacityU}U)
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <label className="flex items-center gap-1.5 text-xs text-dc-muted">
+                      <input
+                        type="checkbox"
+                        checked={saveAsTemplate}
+                        onChange={(e) => setSaveAsTemplate(e.target.checked)}
+                        className="rounded border-dc-border bg-dc-bg accent-dc-ai"
+                      />
+                      <span>{t('assembly.saveAsTemplate', undefined, game.locale)}</span>
+                    </label>
+                    {saveAsTemplate && (
+                      <input
+                        type="text"
+                        value={templateName}
+                        onChange={(e) => setTemplateName(e.target.value)}
+                        placeholder={t('assembly.templateName', undefined, game.locale)}
+                        className="w-36 rounded-lg border border-dc-ai/50 bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-ai"
+                      />
+                    )}
+                  </>
                 )}
+
+                {isEditMode && partsDiff.returnedCount > 0 && (
+                  <span className="rounded-md border border-dc-money/40 bg-dc-money/10 px-2 py-1 font-mono text-[11px] text-dc-money">
+                    {t(
+                      'assembly.partsReturnedCount',
+                      { count: partsDiff.returnedCount },
+                      game.locale,
+                    )}
+                  </span>
+                )}
+
                 <label className="flex items-center gap-1.5 text-xs text-dc-muted">
                   <input
                     type="checkbox"
@@ -762,10 +919,18 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                     className="rounded border-dc-border bg-dc-bg accent-dc-compute"
                   />
                   <span>
-                    {t('assembly.buyMissingParts', undefined, game.locale)} (
-                    {formatCurrencyEUR(missingPartsCost, game.locale)})
+                    {isEditMode
+                      ? `${t('assembly.netCost', undefined, game.locale)}:`
+                      : t('assembly.buyMissingParts', undefined, game.locale)}{' '}
+                    ({formatCurrencyEUR(missingPartsCost, game.locale)})
                   </span>
                 </label>
+
+                <span className="rounded border border-dc-border/80 bg-dc-surface/70 px-2 py-1 text-[10px] text-dc-muted">
+                  {isTowerChassis
+                    ? t('assembly.towerPlacementNote', undefined, game.locale)
+                    : t('assembly.rackPlacementNote', undefined, game.locale)}
+                </span>
               </div>
 
               <div className="flex items-center gap-2">
@@ -780,12 +945,20 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                 </button>
                 <button
                   type="button"
-                  disabled={!evalResult.valid || !selectedRack || !canAfford}
+                  disabled={
+                    !evalResult.valid ||
+                    (!isEditMode && !isAutoFloorTarget && !selectedRack) ||
+                    !canAfford
+                  }
                   onClick={handleAssemble}
                   className="flex items-center gap-1.5 rounded-lg bg-dc-money px-4 py-2 text-xs font-semibold text-dc-bg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Server className="h-3.5 w-3.5" />
-                  <span>{t('assembly.assembleButton', undefined, game.locale)}</span>
+                  <span>
+                    {isEditMode
+                      ? t('assembly.saveChanges', undefined, game.locale)
+                      : t('assembly.assembleButton', undefined, game.locale)}
+                  </span>
                 </button>
               </div>
             </div>

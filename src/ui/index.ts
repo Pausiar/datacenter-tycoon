@@ -42,6 +42,7 @@ export { MarketPanel } from './components/MarketPanel';
 export { FinancePanel } from './components/FinancePanel';
 export { FacilitiesPanel } from './components/FacilitiesPanel';
 export { SettingsModal } from './components/SettingsModal';
+export { TutorialModal, type TutorialModalProps } from './components/TutorialModal';
 export { ToastStack } from './components/ToastStack';
 export { ModalShell } from './components/ModalShell';
 export { StatBar } from './components/StatBar';

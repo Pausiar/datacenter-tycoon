@@ -32,7 +32,18 @@ export function getServerRackUnitsPreview(spec: ServerBuildSpec): number {
 export function getRackUsedUnitsPreview(state: GameState, rackId: string): number {
   return state.servers
     .filter((s) => s.rackId === rackId)
-    .reduce((sum, s) => sum + (s.stats.rackUnits || 0), 0);
+    .reduce((sum, s) => sum + (s.stats.rackUnits > 0 ? s.stats.rackUnits : 2), 0);
+}
+
+export function getServerResaleValueEur(
+  buildCostEur: number,
+  resaleFactor: number,
+): number {
+  return Math.round(buildCostEur * resaleFactor);
+}
+
+export function isFloorStandRack(rack: { objectType?: string } | undefined): boolean {
+  return rack?.objectType === 'floor_stand';
 }
 
 /**

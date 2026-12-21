@@ -39,6 +39,32 @@ import { SettingsModal } from './components/SettingsModal';
 import { StaffPanel } from './components/StaffPanel';
 import { ResearchPanel } from './components/ResearchPanel';
 import { EventModal } from './components/EventModal';
+import { TutorialModal } from './components/TutorialModal';
+import type { GridObjectType, GridRotation } from '@/sim/types';
+
+function getNextRotation(rot: GridRotation): GridRotation {
+  if (rot === 0) return 90;
+  if (rot === 90) return 180;
+  if (rot === 180) return 270;
+  return 0;
+}
+
+function orientWallRotationLocal(
+  objectType: GridObjectType,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation,
+): GridRotation {
+  const isMirrored = rotation === 180 || rotation === 270;
+  if (objectType === 'wall_extractor' || objectType === 'split_ac') {
+    if (gridX === 0 && gridY > 0) return isMirrored ? 270 : 90;
+    if (gridY === 0 && gridX > 0) return isMirrored ? 180 : 0;
+  } else if (objectType === 'electrical_panel') {
+    if (gridY === 0 && gridX > 0) return isMirrored ? 270 : 90;
+    if (gridX === 0 && gridY > 0) return isMirrored ? 180 : 0;
+  }
+  return rotation;
+}
 
 export interface GameShellProps {
   engine: SimEngineApi;
@@ -51,7 +77,7 @@ export interface GameShellProps {
       'estimateModelQuality' | 'getActiveTrainingEtaTicks' | 'getPhaseForProgress'
     >
   >;
-  gridEngine?: Pick<GridEngine, 'canPlaceObject'>;
+  gridEngine?: Pick<GridEngine, 'canPlaceObject' | 'canMoveObject'>;
   clusterEngine?: Pick<
     ClusterEngine,
     'buildClusterGroups' | 'getRackUsedUnits' | 'getServerRackUnits'
@@ -74,13 +100,21 @@ function GameShellInner({
   const selectedBuildObject = useGameStore((s) => s.selectedBuildObject);
   const buildRotation = useGameStore((s) => s.buildRotation);
   const selectedItemId = useGameStore((s) => s.selectedItemId);
+  const selectedGridItemId = useGameStore((s) => s.selectedGridItemId);
+  const movingItemId = useGameStore((s) => s.movingItemId);
+  const editingServerId = useGameStore((s) => s.editingServerId);
+  const tutorialOpen = useGameStore((s) => s.tutorialOpen);
   const overlayMode = useGameStore((s) => s.overlayMode);
   const inspectedEventId = useGameStore((s) => s.inspectedEventId);
 
   const stepSimulation = useGameStore((s) => s.stepSimulation);
   const setSpeed = useGameStore((s) => s.setSpeed);
   const closeModal = useGameStore((s) => s.closeModal);
+  const openTutorial = useGameStore((s) => s.openTutorial);
+  const closeTutorial = useGameStore((s) => s.closeTutorial);
   const setBuildMode = useGameStore((s) => s.setBuildMode);
+  const setMovingItemId = useGameStore((s) => s.setMovingItemId);
+  const setSelectedGridItemId = useGameStore((s) => s.setSelectedGridItemId);
   const rotateBuildObject = useGameStore((s) => s.rotateBuildObject);
   const selectWorldItem = useGameStore((s) => s.selectWorldItem);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
@@ -94,15 +128,29 @@ function GameShellInner({
     }
   }, [speed]);
 
-  // Simulation tick loop
+  // Auto-open tutorial ONCE on a fresh Day 1 / tick 0 game load
+  const tutorialAutoCheckedRef = useRef(false);
   useEffect(() => {
-    if (speed === 0) return;
+    if (tutorialAutoCheckedRef.current) return;
+    tutorialAutoCheckedRef.current = true;
+    if (
+      !game.flags.tutorialCompleted &&
+      game.clock.day === 1 &&
+      game.clock.totalTicks === 0
+    ) {
+      openTutorial();
+    }
+  }, [game.flags.tutorialCompleted, game.clock.day, game.clock.totalTicks, openTutorial]);
+
+  // Simulation tick loop (paused while tutorial overlay is open without mutating speed)
+  useEffect(() => {
+    if (speed === 0 || tutorialOpen) return;
     const intervalMs = GAME_SPEED_TICK_MS[speed];
     const timer = window.setInterval(() => {
       stepSimulation(1);
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [speed, stepSimulation]);
+  }, [speed, tutorialOpen, stepSimulation]);
 
   // Autosave flush when closing or hiding the tab (essential for GitHub Pages)
   useEffect(() => {
@@ -167,12 +215,26 @@ function GameShellInner({
       } else if (e.key === '3') {
         setSpeed(4);
       } else if (e.key === 'r' || e.key === 'R') {
-        if (buildMode) {
+        if (movingItemId || (buildMode && buildTool === 'place')) {
           e.preventDefault();
           rotateBuildObject();
+        } else if (selectedGridItemId) {
+          const fac = game.facilities[game.activeFacilityId];
+          const selItem = fac?.gridItems.find((g) => g.id === selectedGridItemId);
+          if (selItem && !selItem.fixed) {
+            e.preventDefault();
+            dispatchAction({
+              type: 'ROTATE_OBJECT',
+              facilityId: game.activeFacilityId,
+              itemId: selItem.id,
+              rotation: getNextRotation(selItem.rotation),
+            });
+          }
         }
       } else if (e.key === 'Escape') {
-        if (activeModalEvent) {
+        if (tutorialOpen) {
+          return;
+        } else if (activeModalEvent) {
           if (game.events.pendingModalEventId) {
             dispatchAction({ type: 'DISMISS_EVENT_MODAL' });
           }
@@ -181,10 +243,12 @@ function GameShellInner({
           }
         } else if (activeModal !== 'none') {
           closeModal();
+        } else if (movingItemId) {
+          setMovingItemId(null);
         } else if (buildMode) {
           setBuildMode(false);
-        } else if (selectedItemId) {
-          selectWorldItem(null, null);
+        } else if (selectedGridItemId || selectedItemId) {
+          setSelectedGridItemId(null);
         }
       }
     };
@@ -195,15 +259,22 @@ function GameShellInner({
     speed,
     setSpeed,
     buildMode,
+    buildTool,
+    movingItemId,
+    selectedGridItemId,
+    tutorialOpen,
     rotateBuildObject,
     activeModal,
     activeModalEvent,
     game.events.pendingModalEventId,
+    game.activeFacilityId,
+    game.facilities,
     dispatchAction,
     closeModal,
     setBuildMode,
+    setMovingItemId,
+    setSelectedGridItemId,
     selectedItemId,
-    selectWorldItem,
   ]);
 
   const viewportOverlay: RenderOverlayMode = buildMode
@@ -214,15 +285,39 @@ function GameShellInner({
   const showPowerOverlay = !buildMode && overlayMode === 'power';
 
   const handleTileClick = (tile: TileCoord) => {
+    if (movingItemId) {
+      const fac = game.facilities[game.activeFacilityId];
+      const movingItem = fac?.gridItems.find((g) => g.id === movingItemId);
+      const targetRot = movingItem?.wallMounted
+        ? orientWallRotationLocal(movingItem.objectType, tile.x, tile.y, buildRotation)
+        : buildRotation;
+      const ok = dispatchAction({
+        type: 'MOVE_OBJECT',
+        facilityId: game.activeFacilityId,
+        itemId: movingItemId,
+        gridX: tile.x,
+        gridY: tile.y,
+        rotation: targetRot,
+      });
+      if (ok) {
+        setMovingItemId(null);
+      }
+      return;
+    }
+
     if (!buildMode) return;
     if (buildTool === 'place' && selectedBuildObject) {
+      const targetRot =
+        selectedBuildObject === 'wall_extractor' || selectedBuildObject === 'split_ac'
+          ? orientWallRotationLocal(selectedBuildObject, tile.x, tile.y, buildRotation)
+          : buildRotation;
       dispatchAction({
         type: 'PLACE_OBJECT',
         facilityId: game.activeFacilityId,
         objectType: selectedBuildObject,
         gridX: tile.x,
         gridY: tile.y,
-        rotation: buildRotation,
+        rotation: targetRot,
       });
     }
   };
@@ -237,8 +332,18 @@ function GameShellInner({
       return;
     }
 
+    if (buildMode && buildTool === 'move' && itemId && !movingItemId) {
+      const fac = game.facilities[game.activeFacilityId];
+      const target = fac?.gridItems.find((g) => g.id === itemId);
+      if (target && !target.fixed) {
+        setMovingItemId(itemId);
+        return;
+      }
+    }
+
+    const wasAlreadySelected = Boolean(itemId && itemId === selectedGridItemId);
     selectWorldItem(itemId, rackId);
-    if (!buildMode && rackId) {
+    if (!buildMode && rackId && wasAlreadySelected) {
       openServerAssembly(null);
     }
   };
@@ -258,10 +363,17 @@ function GameShellInner({
               overlayMode={viewportOverlay}
               showPowerOverlay={showPowerOverlay}
               selectedItemId={selectedItemId}
-              buildObjectType={buildMode && buildTool === 'place' ? selectedBuildObject : null}
+              selectedGridItemId={selectedGridItemId}
+              movingItemId={movingItemId}
+              buildObjectType={
+                buildMode && buildTool === 'place' && !movingItemId
+                  ? selectedBuildObject
+                  : null
+              }
               buildRotation={buildRotation}
               demolishMode={buildMode && buildTool === 'demolish'}
               canPlaceObject={gridEngine?.canPlaceObject}
+              canMoveObject={gridEngine?.canMoveObject}
               onTileClick={handleTileClick}
               onItemSelect={handleItemSelect}
             />
@@ -285,7 +397,10 @@ function GameShellInner({
 
       {/* Active Modal / Drawer */}
       {activeModal === 'server_assembly' && (
-        <ServerAssemblyModal ServerCutawayCanvas={ServerCutawayCanvas} />
+        <ServerAssemblyModal
+          ServerCutawayCanvas={ServerCutawayCanvas}
+          editingServerId={editingServerId}
+        />
       )}
       {activeModal === 'hardware' && <HardwarePanel />}
       {activeModal === 'ai' && <AIProjectsPanel />}
@@ -296,10 +411,18 @@ function GameShellInner({
       {activeModal === 'market' && <MarketPanel />}
       {activeModal === 'finance' && <FinancePanel />}
       {activeModal === 'facilities' && <FacilitiesPanel />}
-      {activeModal === 'settings' && <SettingsModal />}
+      {activeModal === 'settings' && (
+        <SettingsModal
+          onReplayTutorial={() => {
+            closeModal();
+            openTutorial();
+          }}
+        />
+      )}
       {activeModalEvent && (
         <EventModal event={activeModalEvent} onDismiss={handleDismissEventModal} />
       )}
+      <TutorialModal open={tutorialOpen} onClose={closeTutorial} />
 
       <ToastStack />
     </div>

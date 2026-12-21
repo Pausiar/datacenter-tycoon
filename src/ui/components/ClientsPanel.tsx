@@ -12,159 +12,21 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { API_PRICING_TIERS, ORGANIC_API_PARAMS, getApiPricingTier } from '@/data';
+import { API_PRICING_TIERS } from '@/data';
 import {
   formatCurrencyEUR,
   formatNumber,
   formatPercent,
   t,
 } from '@/i18n';
+import { evaluateContractHealth } from '@/sim';
 import { SIM_CONSTANTS } from '@/sim/contracts';
-import type {
-  ActiveContract,
-  ApiPriceTier,
-  ContractHealthDiagnostic,
-  GameState,
-} from '@/sim/types';
+import type { ApiPriceTier } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
 import { getServerEffectiveGpuCount } from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
 import { StatBar } from './StatBar';
-
-function evaluateContractHealthLocal(
-  state: GameState,
-  contract: ActiveContract,
-): ContractHealthDiagnostic {
-  const model = state.models.find((m) => m.id === contract.assignedModelId);
-  const slaThreshold = SIM_CONSTANTS.SLA_PENALTY_THRESHOLD;
-  const graceDaysRemaining = Math.max(0, contract.graceDaysRemaining ?? 0);
-  const inGracePeriod = graceDaysRemaining > 0;
-  const ddosActive = state.events.activeEvents.some(
-    (ev) => ev.kind === 'cyber_attack' && !ev.resolved && ev.remainingTicks > 0,
-  );
-
-  if (!model || model.status !== 'published') {
-    return {
-      contractId: contract.id,
-      modelExists: false,
-      modelName: model?.name ?? null,
-      specialtyOk: false,
-      actualSpecialty: model?.specialty ?? null,
-      qualityOk: false,
-      actualQuality: model ? (model.finalQuality?.overall ?? model.estimatedQuality.overall) : 0,
-      requiredQuality: contract.minQuality,
-      inferenceServersCount: 0,
-      faultedInferenceServersCount: 0,
-      hasInferenceServers: false,
-      capacityUnits: 0,
-      organicDemandUnits: 0,
-      contractDemandUnits: contract.demandUnits,
-      totalDemandUnits: contract.demandUnits,
-      liveSlaRatio: 0,
-      slaThreshold,
-      slaOk: false,
-      throttledOrOverloaded: false,
-      ddosActive,
-      inGracePeriod,
-      graceDaysRemaining,
-      primaryFixHintCode: 'clients.hint.modelMissing',
-    };
-  }
-
-  const actualQuality = model.finalQuality?.overall ?? model.estimatedQuality.overall;
-  const specialtyOk = model.specialty === contract.requiredSpecialty;
-  const qualityOk = actualQuality >= contract.minQuality;
-
-  const assignedInference = state.servers.filter(
-    (s) => s.workload === 'inference' && s.assignedProjectId === model.id,
-  );
-  const activeInference = assignedInference.filter((s) => s.status !== 'faulted');
-  const faultedInferenceServersCount = assignedInference.length - activeInference.length;
-  const inferenceServersCount = activeInference.length;
-  const hasInferenceServers = inferenceServersCount > 0;
-
-  const throttledOrOverloaded = activeInference.some((s) => {
-    const tel = state.facilities[s.facilityId]?.telemetry;
-    return (
-      s.status === 'throttled' ||
-      Boolean(
-        tel &&
-          (tel.throttleFactor < 0.99 ||
-            tel.powerCapFactor < 0.99 ||
-            tel.powerOverloaded ||
-            tel.powerOutageActive),
-      )
-    );
-  });
-
-  const contractDemandUnits = state.activeContracts
-    .filter((c) => c.assignedModelId === model.id)
-    .reduce((sum, c) => sum + c.demandUnits, 0);
-
-  let organicDemandUnits = 0;
-  if (model.inferenceDemandUnits > 0) {
-    organicDemandUnits = Math.max(0, model.inferenceDemandUnits - contractDemandUnits);
-  } else {
-    const publishedCount = Math.max(
-      1,
-      state.models.filter((m) => m.status === 'published').length,
-    );
-    const tierCfg = getApiPricingTier(model.priceTier);
-    const effectiveShare = Math.max(0.5, state.playerMarketSharePct);
-    organicDemandUnits =
-      ((effectiveShare * ORGANIC_API_PARAMS.baseDemandPerSharePct) /
-        Math.sqrt(publishedCount)) *
-      tierCfg.demandMultiplier *
-      (0.6 + actualQuality * ORGANIC_API_PARAMS.qualityDemandScale);
-  }
-
-  organicDemandUnits = Math.round(organicDemandUnits * 100) / 100;
-  const totalDemandUnits = Math.round((organicDemandUnits + contractDemandUnits) * 100) / 100;
-  const capacityUnits = Math.round(model.inferenceCapacityUnits * 100) / 100;
-  const liveSlaRatio = Math.max(0, Math.min(1, model.slaRatio));
-  const slaOk = liveSlaRatio >= slaThreshold;
-
-  let primaryFixHintCode: ContractHealthDiagnostic['primaryFixHintCode'] =
-    'clients.hint.allGood';
-  if (!hasInferenceServers) {
-    primaryFixHintCode = 'clients.hint.noInferenceServers';
-  } else if (faultedInferenceServersCount > 0 && !slaOk) {
-    primaryFixHintCode = 'clients.hint.serversFaulted';
-  } else if (ddosActive && !slaOk) {
-    primaryFixHintCode = 'clients.hint.ddosActive';
-  } else if (throttledOrOverloaded && !slaOk) {
-    primaryFixHintCode = 'clients.hint.thermalOrPowerThrottle';
-  } else if (!slaOk) {
-    primaryFixHintCode = 'clients.hint.insufficientCapacity';
-  }
-
-  return {
-    contractId: contract.id,
-    modelExists: true,
-    modelName: model.name,
-    specialtyOk,
-    actualSpecialty: model.specialty,
-    qualityOk,
-    actualQuality,
-    requiredQuality: contract.minQuality,
-    inferenceServersCount,
-    faultedInferenceServersCount,
-    hasInferenceServers,
-    capacityUnits,
-    organicDemandUnits,
-    contractDemandUnits,
-    totalDemandUnits,
-    liveSlaRatio,
-    slaThreshold,
-    slaOk,
-    throttledOrOverloaded,
-    ddosActive,
-    inGracePeriod,
-    graceDaysRemaining,
-    primaryFixHintCode,
-  };
-}
 
 function ChecklistRow({ ok, label }: { ok: boolean; label: string }) {
   return (
@@ -506,7 +368,7 @@ export function ClientsPanel() {
             ) : (
               <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
                 {game.activeContracts.map((contract) => {
-                  const diag = evaluateContractHealthLocal(game, contract);
+                  const diag = evaluateContractHealth(game, contract);
                   const slaPct = diag.liveSlaRatio * 100;
                   const thresholdPct = Math.round(diag.slaThreshold * 100);
                   const isHealthy = diag.slaOk && contract.strikes === 0;

@@ -5,12 +5,14 @@ import {
   Copy,
   Cpu,
   PackageOpen,
+  Pencil,
   Plus,
   Server,
   ShoppingCart,
   Trash2,
   Wrench,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { HARDWARE_COMPONENTS, getComponentById, getFacilityDefById } from '@/data';
 import {
@@ -20,19 +22,71 @@ import {
   formatVramGb,
   t,
 } from '@/i18n';
-import { COMPONENT_SLOTS, type ComponentSlot, type ServerWorkload } from '@/sim/types';
+import {
+  COMPONENT_SLOTS,
+  type ComponentSlot,
+  type ServerInstance,
+  type ServerWorkload,
+} from '@/sim/types';
 import { useGameEngines, useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
-import { buildClusterGroupsPreview, getRackUsedUnitsPreview } from '../utils/simHelpers';
+import {
+  buildClusterGroupsPreview,
+  getRackUsedUnitsPreview,
+  getServerResaleValueEur,
+  isFloorStandRack,
+} from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
 import { StatBar } from './StatBar';
 
+const AUTO_FLOOR_TARGET = '__auto_floor__';
+
 type HardwareTab = 'servers' | 'shop' | 'inventory' | 'templates' | 'clusters';
+
+function getMountedPartChips(server: ServerInstance): Array<{
+  slot: ComponentSlot;
+  label: string;
+  count: number;
+  removable: boolean;
+}> {
+  const { spec } = server;
+  const chips: Array<{
+    slot: ComponentSlot;
+    label: string;
+    count: number;
+    removable: boolean;
+  }> = [];
+
+  const push = (
+    slot: ComponentSlot,
+    partId: string | null,
+    count: number,
+    removable: boolean,
+  ) => {
+    if (!partId || count <= 0) return;
+    const part = getComponentById(partId);
+    chips.push({
+      slot,
+      label: part ? `${count > 1 ? `${count}× ` : ''}${part.name}` : partId,
+      count,
+      removable,
+    });
+  };
+
+  push('gpu', spec.gpuId, spec.gpuCount, Boolean(spec.gpuId && spec.gpuCount > 0));
+  push('network', spec.networkId, 1, Boolean(spec.networkId));
+  push('cpu', spec.cpuId, spec.cpuCount, Boolean(spec.cpuId && spec.cpuCount > 1));
+  push('ram', spec.ramId, spec.ramCount, Boolean(spec.ramId && spec.ramCount > 1));
+  push('storage', spec.storageId, spec.storageCount, Boolean(spec.storageId && spec.storageCount > 1));
+  push('psu', spec.psuId, spec.psuCount, Boolean(spec.psuId && spec.psuCount > 1));
+  return chips;
+}
 
 export function HardwarePanel() {
   const game = useGameStore((s) => s.game);
   const closeModal = useGameStore((s) => s.closeModal);
   const openServerAssembly = useGameStore((s) => s.openServerAssembly);
+  const openEditServerModal = useGameStore((s) => s.openEditServerModal);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const engines = useGameEngines();
 
@@ -40,6 +94,7 @@ export function HardwarePanel() {
   const [shopSlot, setShopSlot] = useState<ComponentSlot | 'all'>('gpu');
   const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
   const [confirmDisassembleId, setConfirmDisassembleId] = useState<string | null>(null);
+  const [confirmSellId, setConfirmSellId] = useState<string | null>(null);
 
   const clusters = useMemo(
     () => engines.cluster?.buildClusterGroups(game) ?? buildClusterGroupsPreview(game),
@@ -139,8 +194,9 @@ export function HardwarePanel() {
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {game.servers.map((server) => {
                 const rack = game.racks.find((r) => r.id === server.rackId);
-                const resale = Math.round(
-                  server.stats.buildCostEur * game.economy.hardwareResaleFactor,
+                const resale = getServerResaleValueEur(
+                  server.stats.buildCostEur,
+                  game.economy.hardwareResaleFactor,
                 );
                 const healthBadge =
                   server.status === 'faulted'
@@ -165,24 +221,29 @@ export function HardwarePanel() {
                     };
                   });
                 const firstFitRack =
-                  moveOptions.find((opt) => opt.freeU >= serverU)?.rack.id ?? '';
+                  moveOptions.find((opt) => opt.freeU >= serverU)?.rack.id ?? AUTO_FLOOR_TARGET;
+                const rawTarget = moveTargets[server.id];
                 const selectedTargetRackId =
-                  moveTargets[server.id] &&
-                  moveOptions.some((opt) => opt.rack.id === moveTargets[server.id])
-                    ? moveTargets[server.id]
+                  rawTarget === AUTO_FLOOR_TARGET ||
+                  (rawTarget && moveOptions.some((opt) => opt.rack.id === rawTarget))
+                    ? rawTarget
                     : firstFitRack;
-                const selectedTargetOpt = moveOptions.find(
-                  (opt) => opt.rack.id === selectedTargetRackId,
-                );
-                const canMove = Boolean(selectedTargetOpt && selectedTargetOpt.freeU >= serverU);
+                const isAutoFloorTarget = selectedTargetRackId === AUTO_FLOOR_TARGET;
+                const selectedTargetOpt = isAutoFloorTarget
+                  ? undefined
+                  : moveOptions.find((opt) => opt.rack.id === selectedTargetRackId);
+                const canMove =
+                  isAutoFloorTarget || Boolean(selectedTargetOpt && selectedTargetOpt.freeU >= serverU);
                 const isConfirmingDisassemble = confirmDisassembleId === server.id;
+                const isConfirmingSell = confirmSellId === server.id;
+                const partChips = getMountedPartChips(server);
 
                 return (
                   <div
                     key={server.id}
                     className="rounded-xl border border-dc-border bg-dc-bg/70 p-4"
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <h3 className="truncate text-sm font-semibold text-dc-text">
@@ -193,19 +254,22 @@ export function HardwarePanel() {
                           </span>
                         </div>
                         <p className="mt-0.5 font-mono text-[10px] text-dc-muted">
-                          {rack?.label ?? server.rackId} ·{' '}
-                          {t(getFacilityDefById(server.facilityId).nameKey, undefined, game.locale)}
+                          {isFloorStandRack(rack)
+                            ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${rack?.label ?? server.rackId})`
+                            : rack?.label ?? server.rackId}{' '}
+                          · {t(getFacilityDefById(server.facilityId).nameKey, undefined, game.locale)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => dispatchAction({ type: 'SELL_SERVER', serverId: server.id })}
-                        title={t('hardware.sellValue', { eur: formatCurrencyEUR(resale, game.locale) }, game.locale)}
-                        className="flex items-center gap-1 rounded-md border border-dc-border bg-dc-surface px-2 py-1 text-[10px] font-mono text-dc-muted transition hover:border-dc-danger/60 hover:text-dc-danger"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>{formatCurrencyEUR(resale, game.locale)}</span>
-                      </button>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditServerModal(server.id)}
+                          className="flex items-center gap-1 rounded-md border border-dc-compute/50 bg-dc-compute/15 px-2.5 py-1 text-[10px] font-semibold text-dc-compute transition hover:bg-dc-compute/25"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          <span>{t('hardware.editParts', undefined, game.locale)}</span>
+                        </button>
+                      </div>
                     </div>
 
                     <div className="mt-3 grid grid-cols-4 gap-2 font-mono text-[11px]">
@@ -226,6 +290,43 @@ export function HardwarePanel() {
                         <span className="text-dc-energy">{server.stats.loadWatts} W</span>
                       </div>
                     </div>
+
+                    {/* Installed parts quick-strip chips */}
+                    {partChips.length > 0 && (
+                      <div className="mt-3 space-y-1">
+                        <span className="block text-[9px] uppercase tracking-wide text-dc-muted">
+                          {t('hardware.mountedParts', undefined, game.locale)}
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {partChips.map((chip) => (
+                            <div
+                              key={chip.slot}
+                              className="inline-flex items-center gap-1 rounded border border-dc-border bg-dc-surface px-1.5 py-0.5 font-mono text-[10px] text-dc-text"
+                            >
+                              <span className="max-w-[140px] truncate">{chip.label}</span>
+                              {chip.removable && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    dispatchAction({
+                                      type: 'STRIP_SERVER_PART',
+                                      serverId: server.id,
+                                      slot: chip.slot,
+                                      sellDirectly: false,
+                                    })
+                                  }
+                                  title={t('hardware.stripPartTooltip', undefined, game.locale)}
+                                  className="inline-flex items-center gap-0.5 rounded bg-dc-energy/15 px-1 py-0.5 text-[9px] font-semibold text-dc-energy transition hover:bg-dc-energy/30"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                  <span>{t('hardware.stripPart', undefined, game.locale)}</span>
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="mt-3">
                       <StatBar
@@ -294,68 +395,79 @@ export function HardwarePanel() {
                       </div>
                     </div>
 
-                    {/* Move to rack & Disassemble (100% parts returned) */}
+                    {/* Move to rack / auto floor */}
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-dc-border/60 pt-2.5">
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        {moveOptions.length > 0 ? (
-                          <>
-                            <select
-                              value={selectedTargetRackId}
-                              onChange={(e) =>
-                                setMoveTargets((prev) => ({
-                                  ...prev,
-                                  [server.id]: e.target.value,
-                                }))
-                              }
-                              aria-label={t('hardware.moveToRack', undefined, game.locale)}
-                              className="min-w-0 max-w-[200px] flex-1 rounded-md border border-dc-border bg-dc-surface px-2 py-1 text-[10px] text-dc-text outline-none focus:border-dc-compute"
+                        <select
+                          value={selectedTargetRackId}
+                          onChange={(e) =>
+                            setMoveTargets((prev) => ({
+                              ...prev,
+                              [server.id]: e.target.value,
+                            }))
+                          }
+                          aria-label={t('hardware.moveToRack', undefined, game.locale)}
+                          className="min-w-0 max-w-[220px] flex-1 rounded-md border border-dc-border bg-dc-surface px-2 py-1 text-[10px] text-dc-text outline-none focus:border-dc-compute"
+                        >
+                          <option value={AUTO_FLOOR_TARGET}>
+                            {t('hardware.freeFloorOption', undefined, game.locale)}
+                          </option>
+                          {moveOptions.map((opt) => (
+                            <option
+                              key={opt.rack.id}
+                              value={opt.rack.id}
+                              disabled={opt.freeU < serverU}
                             >
-                              {moveOptions.map((opt) => (
-                                <option
-                                  key={opt.rack.id}
-                                  value={opt.rack.id}
-                                  disabled={opt.freeU < serverU}
-                                >
-                                  {opt.rack.label} ·{' '}
-                                  {t(getFacilityDefById(opt.rack.facilityId).nameKey, undefined, game.locale)}{' '}
-                                  ({t('hardware.freeU', { free: opt.freeU }, game.locale)})
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              type="button"
-                              disabled={!canMove}
-                              onClick={() => {
-                                if (!selectedTargetOpt) return;
-                                dispatchAction({
-                                  type: 'MOVE_SERVER_TO_RACK',
-                                  serverId: server.id,
-                                  targetFacilityId: selectedTargetOpt.rack.facilityId,
-                                  targetRackId: selectedTargetOpt.rack.id,
-                                });
-                              }}
-                              className="flex shrink-0 items-center gap-1 rounded-md border border-dc-compute/50 bg-dc-compute/15 px-2 py-1 text-[10px] font-medium text-dc-compute transition hover:bg-dc-compute/25 disabled:opacity-40"
-                            >
-                              <ArrowRightLeft className="h-3 w-3" />
-                              <span>{t('hardware.moveButton', undefined, game.locale)}</span>
-                            </button>
-                          </>
-                        ) : (
-                          <span className="truncate text-[10px] text-dc-muted">
-                            {t('hardware.noAvailableRack', { units: serverU }, game.locale)}
-                          </span>
-                        )}
+                              {opt.rack.label} ·{' '}
+                              {t(getFacilityDefById(opt.rack.facilityId).nameKey, undefined, game.locale)}{' '}
+                              ({t('hardware.freeU', { free: opt.freeU }, game.locale)})
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!canMove}
+                          onClick={() => {
+                            if (isAutoFloorTarget) {
+                              dispatchAction({
+                                type: 'MOVE_SERVER_TO_RACK',
+                                serverId: server.id,
+                                targetFacilityId: game.activeFacilityId,
+                                targetRackId: '',
+                                autoPlaceOnFloor: true,
+                              });
+                              return;
+                            }
+                            if (!selectedTargetOpt) return;
+                            dispatchAction({
+                              type: 'MOVE_SERVER_TO_RACK',
+                              serverId: server.id,
+                              targetFacilityId: selectedTargetOpt.rack.facilityId,
+                              targetRackId: selectedTargetOpt.rack.id,
+                            });
+                          }}
+                          className="flex shrink-0 items-center gap-1 rounded-md border border-dc-compute/50 bg-dc-compute/15 px-2 py-1 text-[10px] font-medium text-dc-compute transition hover:bg-dc-compute/25 disabled:opacity-40"
+                        >
+                          <ArrowRightLeft className="h-3 w-3" />
+                          <span>{t('hardware.moveButton', undefined, game.locale)}</span>
+                        </button>
                       </div>
+                    </div>
 
+                    {/* Clear Edit / Disassemble (100%) / Sell PC (+€) row */}
+                    <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
                       {!isConfirmingDisassemble ? (
                         <button
                           type="button"
-                          onClick={() => setConfirmDisassembleId(server.id)}
+                          onClick={() => {
+                            setConfirmSellId(null);
+                            setConfirmDisassembleId(server.id);
+                          }}
                           title={t('hardware.disassembleHint', undefined, game.locale)}
                           className="flex shrink-0 items-center gap-1 rounded-md border border-dc-energy/50 bg-dc-energy/10 px-2 py-1 text-[10px] font-medium text-dc-energy transition hover:bg-dc-energy/20"
                         >
                           <PackageOpen className="h-3 w-3" />
-                          <span>{t('hardware.disassemble', undefined, game.locale)}</span>
+                          <span>{t('hardware.disassemble', undefined, game.locale)} (100%)</span>
                         </button>
                       ) : (
                         <div className="flex shrink-0 items-center gap-1">
@@ -380,6 +492,53 @@ export function HardwarePanel() {
                           >
                             <PackageOpen className="h-3 w-3" />
                             <span>{t('common.confirm', undefined, game.locale)} (100%)</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {!isConfirmingSell ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDisassembleId(null);
+                            setConfirmSellId(server.id);
+                          }}
+                          className="flex shrink-0 items-center gap-1 rounded-md border border-dc-danger/50 bg-dc-danger/10 px-2.5 py-1 text-[10px] font-semibold text-dc-danger transition hover:bg-dc-danger/20"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>
+                            {t(
+                              'hardware.sellServer',
+                              { eur: formatCurrencyEUR(resale, game.locale) },
+                              game.locale,
+                            )}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmSellId(null)}
+                            className="rounded border border-dc-border px-1.5 py-1 text-[10px] text-dc-muted hover:text-dc-text"
+                          >
+                            {t('common.cancel', undefined, game.locale)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              dispatchAction({ type: 'SELL_SERVER', serverId: server.id });
+                              setConfirmSellId(null);
+                            }}
+                            className="flex items-center gap-1 rounded bg-dc-danger px-2.5 py-1 text-[10px] font-semibold text-white hover:brightness-110"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>
+                              {t(
+                                'hardware.sellServerConfirm',
+                                { eur: formatCurrencyEUR(resale, game.locale) },
+                                game.locale,
+                              )}
+                            </span>
                           </button>
                         </div>
                       )}
@@ -557,7 +716,7 @@ export function HardwarePanel() {
                     const used =
                       engines.cluster?.getRackUsedUnits(game, r.id) ??
                       getRackUsedUnitsPreview(game, r.id);
-                    return r.capacityU - used >= (tpl.stats.rackUnits || 0);
+                    return r.capacityU - used >= (tpl.stats.rackUnits > 0 ? tpl.stats.rackUnits : 2);
                   }) ?? game.racks[0];
                 return (
                   <div

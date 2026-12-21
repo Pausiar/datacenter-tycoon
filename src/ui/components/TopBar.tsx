@@ -6,6 +6,7 @@ import {
   Cpu,
   FastForward,
   FlaskConical,
+  HelpCircle,
   Pause,
   Play,
   Settings,
@@ -42,6 +43,7 @@ export function TopBar() {
   const setSpeed = useGameStore((s) => s.setSpeed);
   const openModal = useGameStore((s) => s.openModal);
   const openEventModal = useGameStore((s) => s.openEventModal);
+  const openTutorial = useGameStore((s) => s.openTutorial);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const [notifOpen, setNotifOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -370,6 +372,16 @@ export function TopBar() {
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={openTutorial}
+          className="flex h-8 w-8 items-center justify-center rounded-lg border border-dc-border bg-dc-bg/70 text-dc-muted transition hover:border-dc-compute/50 hover:bg-dc-active hover:text-dc-compute"
+          aria-label={t('hud.help', undefined, game.locale)}
+          title={t('hud.help', undefined, game.locale)}
+        >
+          <HelpCircle className="h-4 w-4" />
+        </button>
 
         <button
           type="button"

@@ -39,9 +39,10 @@ export type ModalId =
   | 'event'
   | 'market'
   | 'finance'
-  | 'settings';
+  | 'settings'
+  | 'tutorial';
 
-export type BuildToolMode = 'select' | 'place' | 'demolish';
+export type BuildToolMode = 'select' | 'place' | 'move' | 'demolish';
 
 export type OverlayMode = 'none' | 'thermal' | 'power';
 
@@ -62,6 +63,8 @@ export interface GameStoreState {
   selectedBuildObject: PlaceableObjectType | null;
   buildRotation: GridRotation;
   selectedItemId: string | null;
+  selectedGridItemId: string | null;
+  movingItemId: string | null;
   selectedRackId: string | null;
   lastErrorCode: string | null;
   toasts: ToastMessage[];
@@ -70,6 +73,8 @@ export interface GameStoreState {
   lastSavedAtIso: string | null;
   selectedModelId: string | null;
   assemblyTemplateId: string | null;
+  editingServerId: string | null;
+  tutorialOpen: boolean;
   inspectedEventId: string | null;
 }
 
@@ -80,9 +85,13 @@ export interface GameStoreActions {
   openModal: (modal: ModalId) => void;
   closeModal: () => void;
   openEventModal: (eventId?: string | null) => void;
+  openTutorial: () => void;
+  closeTutorial: (markCompleted?: boolean) => void;
   setBuildMode: (enabled: boolean) => void;
   setBuildTool: (tool: BuildToolMode) => void;
   setSelectedBuildObject: (obj: PlaceableObjectType | null) => void;
+  setMovingItemId: (itemId: string | null) => void;
+  setSelectedGridItemId: (itemId: string | null) => void;
   rotateBuildObject: () => void;
   selectWorldItem: (itemId: string | null, rackId: string | null) => void;
   switchFacility: (facilityId: FacilityId) => void;
@@ -96,6 +105,7 @@ export interface GameStoreActions {
   setActiveSection: (section: NavSectionId | null) => void;
   setSelectedModelId: (modelId: string | null) => void;
   openServerAssembly: (templateId?: string | null) => void;
+  openEditServerModal: (serverId: string | null) => void;
   pushToast: (
     code: string,
     severity: ToastMessage['severity'],
@@ -112,10 +122,11 @@ export interface GameStoreActions {
 
 export type GameStore = GameStoreState & GameStoreActions;
 
-export const GAME_SPEED_TICK_MS: Record<Exclude<GameSpeed, 0>, number> = {
-  1: 200,
-  2: 100,
-  4: 50,
+export const GAME_SPEED_TICK_MS: Record<GameSpeed, number> = {
+  0: 0,
+  1: 500,
+  2: 250,
+  4: 110,
 };
 
 const AUTOSAVE_EVERY_TICKS = 36; // Every 6 game hours
@@ -250,13 +261,22 @@ export function createGameStore(
           ? result.state.models[result.state.models.length - 1]?.id ?? prev.selectedModelId
           : action.type === 'PUBLISH_MODEL'
             ? action.modelId
-            : prev.selectedModelId;
+            : action.type === 'DISCARD_MODEL' && prev.selectedModelId === action.modelId
+              ? result.state.models[0]?.id ?? null
+              : prev.selectedModelId;
+
+      const clearedRemovedSelection =
+        action.type === 'REMOVE_OBJECT' &&
+        (prev.selectedItemId === action.itemId || prev.selectedGridItemId === action.itemId);
 
       set({
         game: result.state,
         lastErrorCode: null,
         toasts: nextToasts,
         selectedModelId: nextSelectedModelId,
+        ...(clearedRemovedSelection
+          ? { selectedItemId: null, selectedGridItemId: null, selectedRackId: null, movingItemId: null }
+          : {}),
       });
 
       if (
@@ -266,6 +286,16 @@ export function createGameStore(
         action.type === 'SET_LOCALE' ||
         action.type === 'MOVE_SERVER_TO_RACK' ||
         action.type === 'DISASSEMBLE_SERVER' ||
+        action.type === 'MODIFY_SERVER_PARTS' ||
+        action.type === 'STRIP_SERVER_PART' ||
+        action.type === 'DISCARD_MODEL' ||
+        action.type === 'REASSIGN_CONTRACT_MODEL' ||
+        action.type === 'MOVE_OBJECT' ||
+        action.type === 'ROTATE_OBJECT' ||
+        action.type === 'REMOVE_OBJECT' ||
+        action.type === 'TAKE_LOAN' ||
+        action.type === 'REPAY_LOAN_EARLY' ||
+        action.type === 'SET_TUTORIAL_COMPLETED' ||
         action.type === 'HIRE_EMPLOYEE' ||
         action.type === 'FIRE_EMPLOYEE' ||
         action.type === 'START_RESEARCH' ||
@@ -309,10 +339,14 @@ export function createGameStore(
         buildTool: 'select',
         selectedBuildObject: null,
         selectedItemId: null,
+        selectedGridItemId: null,
+        movingItemId: null,
         selectedRackId: null,
         lastErrorCode: null,
         selectedModelId: loaded.models[0]?.id ?? null,
         assemblyTemplateId: null,
+        editingServerId: null,
+        tutorialOpen: false,
         inspectedEventId: null,
       });
     };
@@ -335,6 +369,8 @@ export function createGameStore(
       selectedBuildObject: null,
       buildRotation: 0,
       selectedItemId: null,
+      selectedGridItemId: null,
+      movingItemId: null,
       selectedRackId: null,
       lastErrorCode: null,
       toasts: [],
@@ -343,6 +379,8 @@ export function createGameStore(
       lastSavedAtIso: null,
       selectedModelId: initialGame.models[0]?.id ?? null,
       assemblyTemplateId: null,
+      editingServerId: null,
+      tutorialOpen: false,
       inspectedEventId: null,
 
       dispatchAction: runAction,
@@ -357,6 +395,8 @@ export function createGameStore(
           activeModal: modal,
           activeSection: MODAL_TO_SECTION[modal] ?? prev.activeSection,
           buildMode: modal === 'none' ? prev.buildMode : false,
+          movingItemId: modal === 'none' ? prev.movingItemId : null,
+          editingServerId: modal === 'server_assembly' ? prev.editingServerId : null,
         })),
 
       closeModal: () =>
@@ -364,6 +404,7 @@ export function createGameStore(
           activeModal: 'none',
           activeSection: get().buildMode ? 'build' : null,
           assemblyTemplateId: null,
+          editingServerId: null,
           inspectedEventId: null,
         }),
 
@@ -376,11 +417,24 @@ export function createGameStore(
             prev.game.events.activeEvents.find((e) => !e.resolved)?.id ??
             null,
           buildMode: false,
+          movingItemId: null,
         })),
+
+      openTutorial: () =>
+        set({
+          tutorialOpen: true,
+        }),
+
+      closeTutorial: (markCompleted = false) => {
+        set({ tutorialOpen: false });
+        if (markCompleted) {
+          runAction({ type: 'SET_TUTORIAL_COMPLETED', completed: true });
+        }
+      },
 
       setActiveSection: (section) => {
         if (section === null) {
-          set({ activeSection: null, activeModal: 'none', buildMode: false });
+          set({ activeSection: null, activeModal: 'none', buildMode: false, movingItemId: null });
           return;
         }
         if (section === 'build') {
@@ -390,6 +444,7 @@ export function createGameStore(
             activeSection: nextBuild ? 'build' : null,
             activeModal: 'none',
             buildTool: nextBuild ? 'place' : 'select',
+            movingItemId: nextBuild ? get().movingItemId : null,
             selectedBuildObject: nextBuild ? get().selectedBuildObject ?? 'rack_12u' : null,
           });
           return;
@@ -400,6 +455,8 @@ export function createGameStore(
           activeModal: isSame ? 'none' : modal,
           activeSection: isSame ? null : section,
           buildMode: false,
+          movingItemId: null,
+          editingServerId: null,
         });
       },
 
@@ -409,6 +466,7 @@ export function createGameStore(
           activeSection: enabled ? 'build' : prev.activeSection === 'build' ? null : prev.activeSection,
           activeModal: enabled ? 'none' : prev.activeModal,
           buildTool: enabled ? (prev.buildTool === 'select' ? 'place' : prev.buildTool) : 'select',
+          movingItemId: enabled ? prev.movingItemId : null,
           selectedBuildObject: enabled ? prev.selectedBuildObject ?? 'rack_12u' : null,
         })),
 
@@ -416,6 +474,7 @@ export function createGameStore(
         set((prev) => ({
           buildTool: tool,
           buildMode: true,
+          movingItemId: tool === 'move' ? prev.movingItemId : null,
           selectedBuildObject: tool === 'place' ? prev.selectedBuildObject ?? 'rack_12u' : null,
         })),
 
@@ -424,6 +483,48 @@ export function createGameStore(
           selectedBuildObject: obj,
           buildTool: obj ? 'place' : 'select',
           buildMode: true,
+          movingItemId: null,
+        }),
+
+      setMovingItemId: (itemId) =>
+        set((prev) => {
+          if (!itemId) {
+            return {
+              movingItemId: null,
+              buildTool: prev.buildTool === 'move' ? 'select' : prev.buildTool,
+            };
+          }
+          const fac = prev.game.facilities[prev.game.activeFacilityId];
+          const item = fac?.gridItems.find((g) => g.id === itemId);
+          return {
+            buildMode: true,
+            activeSection: 'build',
+            activeModal: 'none',
+            buildTool: 'move',
+            movingItemId: itemId,
+            selectedItemId: itemId,
+            selectedGridItemId: itemId,
+            selectedRackId: item?.rackId ?? null,
+            buildRotation: item ? item.rotation : prev.buildRotation,
+          };
+        }),
+
+      setSelectedGridItemId: (itemId) =>
+        set((prev) => {
+          if (!itemId) {
+            return {
+              selectedItemId: null,
+              selectedGridItemId: null,
+              selectedRackId: null,
+            };
+          }
+          const fac = prev.game.facilities[prev.game.activeFacilityId];
+          const item = fac?.gridItems.find((g) => g.id === itemId);
+          return {
+            selectedItemId: itemId,
+            selectedGridItemId: itemId,
+            selectedRackId: item?.rackId ?? null,
+          };
         }),
 
       rotateBuildObject: () =>
@@ -434,12 +535,14 @@ export function createGameStore(
       selectWorldItem: (itemId, rackId) =>
         set({
           selectedItemId: itemId,
+          selectedGridItemId: itemId,
           selectedRackId: rackId,
         }),
 
       selectEntity: (itemId, rackId) =>
         set({
           selectedItemId: itemId,
+          selectedGridItemId: itemId,
           selectedRackId: rackId,
         }),
 
@@ -464,7 +567,19 @@ export function createGameStore(
           activeModal: 'server_assembly',
           activeSection: 'hardware',
           buildMode: false,
+          movingItemId: null,
           assemblyTemplateId: templateId,
+          editingServerId: null,
+        }),
+
+      openEditServerModal: (serverId) =>
+        set({
+          activeModal: serverId ? 'server_assembly' : 'none',
+          activeSection: serverId ? 'hardware' : null,
+          buildMode: false,
+          movingItemId: null,
+          assemblyTemplateId: null,
+          editingServerId: serverId,
         }),
 
       saveNow: () => {
