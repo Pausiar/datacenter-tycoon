@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   createInitialGameState,
+  discardModel,
   trainingEngine,
 } from '../index';
 import type { ServerBuildSpec } from '../types';
@@ -132,5 +133,110 @@ describe('TrainingEngine (5 phases, Scaling Laws, logs, publication)', () => {
     expect(published.state.models[0].status).toBe('published');
     expect(published.state.flags.firstModelPublished).toBe(true);
     expect(published.state.playerMarketSharePct).toBeGreaterThan(0);
+  });
+
+  it('discards unused models, clears server and employee references, and blocks discarding models in active contracts', () => {
+    let state = createInitialGameState({ seed: 79 });
+    state = applyAction(state, {
+      type: 'ASSEMBLE_SERVER',
+      name: 'S1',
+      spec: STARTER_TOWER_2GPU,
+      rackId: 'rack_1',
+      facilityId: 'garage',
+      buyMissingParts: true,
+    }).state;
+    const srvId = state.servers[0].id;
+
+    state = applyAction(state, {
+      type: 'START_TRAINING',
+      name: 'DISC-1',
+      size: '1B',
+      specialty: 'conversational',
+      datasetId: 'dataset_web_public',
+      serverIds: [srvId],
+    }).state;
+    const modelId = state.models[0].id;
+
+    // Assign an employee to this model
+    state = {
+      ...state,
+      employees: [
+        {
+          id: 'emp_1',
+          name: 'Ana AI',
+          role: 'ai_eng',
+          seniority: 'mid',
+          stars: 3,
+          experience: 30,
+          productivity: 80,
+          monthlySalaryEur: 3000,
+          motivation: 80,
+          loyalty: 80,
+          assignedFacilityId: 'garage',
+          assignedProjectId: modelId,
+          trainingCourseDaysLeft: 0,
+          resignationWarningDays: 0,
+          avatarSeed: 1,
+          hiredAtDay: 1,
+        },
+      ],
+    };
+
+    // Missing model
+    expect(discardModel(state, 'missing_model').errorCode).toBe('error.modelNotFound');
+
+    // Discard training model cleans server + employee references and notifies
+    const discarded = discardModel(state, modelId);
+    expect(discarded.ok).toBe(true);
+    expect(discarded.state.models).toHaveLength(0);
+    expect(discarded.state.servers[0].workload).toBe('idle');
+    expect(discarded.state.servers[0].assignedProjectId).toBeNull();
+    expect(discarded.state.employees[0].assignedProjectId).toBeNull();
+    expect(discarded.state.notifications.some((n) => n.code === 'notif.modelDiscarded')).toBe(true);
+
+    // Build + publish a model and attach an active contract -> discard must be blocked
+    state = discarded.state;
+    const startedKeep = applyAction(state, {
+      type: 'START_TRAINING',
+      name: 'KEEP-1',
+      size: '1B',
+      specialty: 'conversational',
+      datasetId: 'dataset_web_public',
+      serverIds: [srvId],
+    });
+    expect(startedKeep.ok).toBe(true);
+    state = startedKeep.state;
+    for (let i = 0; i < 60; i++) {
+      state = trainingEngine.stepTraining(state);
+    }
+    const keepModelId = state.models[0].id;
+    const publishedKeep = applyAction(state, {
+      type: 'PUBLISH_MODEL',
+      modelId: keepModelId,
+      priceTier: 'standard',
+    });
+    expect(publishedKeep.ok).toBe(true);
+    state = publishedKeep.state;
+    const keepModelQuality =
+      state.models[0].finalQuality?.overall ?? state.models[0].estimatedQuality.overall;
+    const chatOffer = state.availableOffers.find(
+      (o) =>
+        o.requiredSpecialty === 'conversational' &&
+        keepModelQuality >= o.minQuality &&
+        !o.requiresResearchId,
+    )!;
+    const accepted = applyAction(state, {
+      type: 'ACCEPT_CONTRACT',
+      offerId: chatOffer.offerId,
+      modelId: keepModelId,
+    });
+    expect(accepted.ok).toBe(true);
+    state = accepted.state;
+
+    const blocked = discardModel(state, keepModelId);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.errorCode).toBe('error.modelInUseByContract');
+    expect(blocked.errorParams?.client).toBe(chatOffer.clientName);
+    expect(blocked.state.models).toHaveLength(1);
   });
 });

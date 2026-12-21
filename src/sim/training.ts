@@ -503,6 +503,51 @@ export function publishModel(
   return { state: nextState, ok: true };
 }
 
+export function discardModel(state: GameState, modelId: string): ActionResult {
+  const model = state.models.find((m) => m.id === modelId);
+  if (!model) {
+    return { state, ok: false, errorCode: 'error.modelNotFound' };
+  }
+
+  const activeContract = state.activeContracts.find((c) => c.assignedModelId === modelId);
+  if (activeContract) {
+    return {
+      state,
+      ok: false,
+      errorCode: 'error.modelInUseByContract',
+      errorParams: { client: activeContract.clientName },
+    };
+  }
+
+  const nextModels = state.models.filter((m) => m.id !== modelId);
+  const nextServers = state.servers.map((s) =>
+    s.assignedProjectId === modelId
+      ? { ...s, workload: 'idle' as const, assignedProjectId: null }
+      : s,
+  );
+  const nextEmployees = state.employees.map((e) =>
+    e.assignedProjectId === modelId
+      ? { ...e, assignedProjectId: null }
+      : e,
+  );
+
+  let nextState: GameState = {
+    ...state,
+    models: nextModels,
+    servers: nextServers,
+    employees: nextEmployees,
+  };
+
+  nextState = pushNotification(nextState, {
+    severity: 'info',
+    type: 'training',
+    code: 'notif.modelDiscarded',
+    params: { name: model.name },
+  });
+
+  return { state: nextState, ok: true };
+}
+
 export const trainingEngine: TrainingEngine = {
   getPhaseForProgress,
   estimateModelQuality,
