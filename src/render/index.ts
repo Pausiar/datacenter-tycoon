@@ -1,4 +1,6 @@
 import type {
+  ComponentSlot,
+  FacilityId,
   GameState,
   GridRotation,
   PlaceableObjectType,
@@ -111,10 +113,19 @@ export interface IsoRenderer {
 export interface IsoViewportProps {
   state: GameState;
   overlayMode: RenderOverlayMode;
+  showPowerOverlay?: boolean;
   selectedItemId: string | null;
   buildObjectType: PlaceableObjectType | null;
   buildRotation: GridRotation;
   demolishMode: boolean;
+  canPlaceObject?: (
+    state: GameState,
+    facilityId: FacilityId,
+    objectType: PlaceableObjectType,
+    gridX: number,
+    gridY: number,
+    rotation?: GridRotation,
+  ) => { ok: boolean; reasonCode?: string };
   onTileClick?: (tile: TileCoord) => void;
   onItemSelect?: (itemId: string | null, rackId: string | null) => void;
   onHoverTileChange?: (tile: TileCoord | null) => void;
@@ -125,6 +136,9 @@ export interface ServerCutawayCanvasProps {
   stats: ServerComputedStats;
   valid: boolean;
   activeSlot?: keyof ServerBuildSpec | null;
+  onSlotSelect?: (slot: ComponentSlot) => void;
+  temperatureC?: number;
+  faulted?: boolean;
   className?: string;
 }
 

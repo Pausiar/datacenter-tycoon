@@ -149,10 +149,18 @@ export function ServerCutawayCanvas({
 
     let size = { w: 480, h: 320 };
     const resize = (w: number, h: number) => {
-      size = { w: Math.max(260, Math.floor(w)), h: Math.max(200, Math.floor(h)) };
+      const nextW = Math.max(260, Math.floor(w));
+      const nextH = Math.max(200, Math.floor(h));
       const dpr = getDevicePixelRatio();
-      canvas.width = Math.round(size.w * dpr);
-      canvas.height = Math.round(size.h * dpr);
+      const targetW = Math.round(nextW * dpr);
+      const targetH = Math.round(nextH * dpr);
+      if (canvas.width === targetW && canvas.height === targetH) {
+        size = { w: nextW, h: nextH };
+        return;
+      }
+      size = { w: nextW, h: nextH };
+      canvas.width = targetW;
+      canvas.height = targetH;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.imageSmoothingEnabled = false;
     };
@@ -842,11 +850,11 @@ export function ServerCutawayCanvas({
   return (
     <div
       ref={containerRef}
-      className={`relative h-full w-full min-h-[240px] overflow-hidden rounded-lg border border-[#25324D] bg-[#0B1020] ${className}`}
+      className={`relative w-full min-h-[240px] overflow-hidden rounded-lg border border-[#25324D] bg-[#0B1020] ${className || 'h-full'}`}
     >
       <canvas
         ref={canvasRef}
-        className="block h-full w-full cursor-pointer pixelated"
+        className="absolute inset-0 block h-full w-full cursor-pointer pixelated"
         onMouseMove={handleMouseMove}
         onMouseLeave={handleMouseLeave}
         onClick={handleClick}

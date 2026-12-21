@@ -32,6 +32,7 @@ const NAV_ITEMS: NavItem[] = [
 ];
 
 export function Sidebar() {
+  const locale = useGameStore((s) => s.game.locale);
   const activeSection = useGameStore((s) => s.activeSection);
   const buildMode = useGameStore((s) => s.buildMode);
   const setActiveSection = useGameStore((s) => s.setActiveSection);
@@ -46,7 +47,7 @@ export function Sidebar() {
   return (
     <nav
       className="z-20 flex w-[72px] shrink-0 flex-col gap-1 border-r border-dc-border bg-dc-surface/90 p-1.5 backdrop-blur-md lg:w-44 lg:p-2"
-      aria-label={t('app.title')}
+      aria-label={t('app.title', undefined, locale)}
     >
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon;
@@ -70,7 +71,7 @@ export function Sidebar() {
             key={item.id}
             type="button"
             onClick={() => setActiveSection(item.id)}
-            title={t(item.labelKey)}
+            title={t(item.labelKey, undefined, locale)}
             className={`group relative flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-center transition lg:flex-row lg:gap-2.5 lg:px-3 lg:py-2.5 lg:text-left ${
               isActive
                 ? 'border-dc-compute/50 bg-dc-active text-dc-text shadow-sm'
@@ -79,7 +80,7 @@ export function Sidebar() {
           >
             <Icon className={`h-4 w-4 shrink-0 ${isActive ? item.accentClass : 'text-dc-muted group-hover:text-dc-text'}`} />
             <span className="w-full truncate text-[10px] font-medium leading-tight lg:text-xs">
-              {t(item.labelKey)}
+              {t(item.labelKey, undefined, locale)}
             </span>
             {showDot && (
               <span

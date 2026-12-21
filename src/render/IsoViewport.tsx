@@ -84,6 +84,7 @@ export function IsoViewport({
   buildObjectType,
   buildRotation,
   demolishMode,
+  canPlaceObject,
   onTileClick,
   onItemSelect,
   onHoverTileChange,
@@ -131,6 +132,7 @@ export function IsoViewport({
     buildRotation,
     demolishMode,
     showPowerOverlay,
+    canPlaceObject,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -146,6 +148,7 @@ export function IsoViewport({
     buildRotation,
     demolishMode,
     showPowerOverlay,
+    canPlaceObject,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -217,18 +220,32 @@ export function IsoViewport({
       const hovered = hoveredTileRef.current;
       let buildPreview: BuildPreviewState | null = null;
       if (latest.buildObjectType && hovered && !latest.demolishMode) {
+        const objDef = getPlaceableById(latest.buildObjectType);
+        const affordable =
+          objDef !== undefined && latest.state.economy.balanceEur >= objDef.priceEur;
+        const canPlace = latest.canPlaceObject
+          ? affordable &&
+            latest.canPlaceObject(
+              latest.state,
+              latest.state.activeFacilityId,
+              latest.buildObjectType,
+              hovered.x,
+              hovered.y,
+              latest.buildRotation,
+            ).ok
+          : checkPlacementValidLocal(
+              latest.state,
+              latest.buildObjectType,
+              hovered.x,
+              hovered.y,
+              latest.buildRotation,
+            );
         buildPreview = {
           objectType: latest.buildObjectType,
           gridX: hovered.x,
           gridY: hovered.y,
           rotation: latest.buildRotation,
-          valid: checkPlacementValidLocal(
-            latest.state,
-            latest.buildObjectType,
-            hovered.x,
-            hovered.y,
-            latest.buildRotation,
-          ),
+          valid: canPlace,
         };
       }
 

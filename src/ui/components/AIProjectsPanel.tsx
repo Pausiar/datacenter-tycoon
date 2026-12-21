@@ -522,7 +522,7 @@ export function AIProjectsPanel() {
                       {t('ai.logs.title', undefined, game.locale)}
                     </span>
                     <span className="font-mono text-[10px] text-dc-muted">
-                      {selectedModel.logs.length} entries
+                      {t('ai.logs.entries', { count: selectedModel.logs.length }, game.locale)}
                     </span>
                   </div>
                   <div className="max-h-72 flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed">

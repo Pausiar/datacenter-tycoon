@@ -8,6 +8,7 @@ const TOAST_LIFETIME_MS = 5000;
 export function ToastStack() {
   const toasts = useGameStore((s) => s.toasts);
   const locale = useGameStore((s) => s.game.locale);
+  const activeModal = useGameStore((s) => s.activeModal);
   const dismissToast = useGameStore((s) => s.dismissToast);
 
   useEffect(() => {
@@ -27,7 +28,9 @@ export function ToastStack() {
 
   return (
     <div
-      className="pointer-events-none fixed right-3 top-16 z-50 flex w-80 max-w-[92vw] flex-col gap-2"
+      className={`pointer-events-none fixed right-3 z-50 flex w-80 max-w-[92vw] flex-col gap-2 ${
+        activeModal !== 'none' ? 'bottom-3' : 'top-16'
+      }`}
       aria-live="polite"
     >
       {toasts.map((toast) => {

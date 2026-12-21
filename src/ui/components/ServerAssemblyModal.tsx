@@ -439,10 +439,10 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
           )}
         </div>
       ) : (
-        <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
             {/* Column 1: 9-step list */}
-            <div className="space-y-1.5 lg:col-span-3">
+            <div className="space-y-1 lg:col-span-3">
               {COMPONENT_SLOTS.map((slot) => {
                 const status = slotStatus[slot];
                 const isSelected = activeSlot === slot;
@@ -456,7 +456,7 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                     key={slot}
                     type="button"
                     onClick={() => setActiveSlot(slot)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
                       isSelected
                         ? 'border-dc-compute bg-dc-active text-dc-text'
                         : 'border-dc-border bg-dc-bg/65 text-dc-muted hover:border-dc-compute/40 hover:text-dc-text'
@@ -504,13 +504,17 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                       : `${evalResult.issues.filter((i) => i.severity === 'error').length} ERR`}
                   </span>
                 </div>
-                <ServerCutawayCanvas
-                  spec={spec}
-                  stats={evalResult.stats}
-                  valid={evalResult.valid}
-                  activeSlot={SLOT_TO_SPEC_KEY[activeSlot]}
-                  className="h-64 w-full rounded-lg border border-dc-border/60 bg-[#080C18]"
-                />
+                <div className="h-[268px] w-full overflow-hidden rounded-lg border border-dc-border/60 bg-[#080C18]">
+                  <ServerCutawayCanvas
+                    spec={spec}
+                    stats={evalResult.stats}
+                    valid={evalResult.valid}
+                    activeSlot={SLOT_TO_SPEC_KEY[activeSlot]}
+                    onSlotSelect={(slot) => setActiveSlot(slot)}
+                    temperatureC={evalResult.stats.estimatedLoadTempC}
+                    className="h-full w-full border-0"
+                  />
+                </div>
               </div>
 
               {/* Live compatibility checklist */}
@@ -579,7 +583,7 @@ export function ServerAssemblyModal({ ServerCutawayCanvas }: ServerAssemblyModal
                 )}
               </div>
 
-              <div className="max-h-[410px] space-y-2 overflow-y-auto pr-1">
+              <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
                 {activeSlot === 'network' && (
                   <button
                     type="button"

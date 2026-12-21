@@ -61,7 +61,7 @@ export function FacilityCard() {
 
       <div className="mt-2.5 grid grid-cols-2 gap-1.5 font-mono text-[11px]">
         <div className="rounded-md border border-dc-border/70 bg-dc-bg/65 px-2 py-1">
-          <span className="block text-[9px] uppercase text-dc-muted">{t('hud.pue')}</span>
+          <span className="block text-[9px] uppercase text-dc-muted">{t('hud.pue', undefined, game.locale)}</span>
           <span className="font-semibold tabular-nums text-dc-compute">
             {formatPue(tel.pue, game.locale)}
           </span>
@@ -95,7 +95,7 @@ export function FacilityCard() {
             <span>{formatPowerKw(tel.hvacPowerKw, game.locale)}</span>
           </div>
           <div className="flex justify-between border-t border-dc-energy/30 pt-0.5 font-semibold">
-            <span>{t('hud.power')}</span>
+            <span>{t('hud.power', undefined, game.locale)}</span>
             <span>
               {formatPowerKw(tel.totalPowerKw, game.locale)} /{' '}
               {formatPowerKw(facility.maxPowerKw, game.locale)}

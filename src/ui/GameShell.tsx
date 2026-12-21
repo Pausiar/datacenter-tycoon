@@ -61,7 +61,8 @@ export interface GameShellProps {
 function GameShellInner({
   IsoViewport,
   ServerCutawayCanvas,
-}: Pick<GameShellProps, 'IsoViewport' | 'ServerCutawayCanvas'>) {
+  gridEngine,
+}: Pick<GameShellProps, 'IsoViewport' | 'ServerCutawayCanvas' | 'gridEngine'>) {
   const game = useGameStore((s) => s.game);
   const speed = useGameStore((s) => s.speed);
   const activeModal = useGameStore((s) => s.activeModal);
@@ -154,6 +155,7 @@ function GameShellInner({
     : overlayMode === 'thermal'
       ? 'thermal'
       : 'none';
+  const showPowerOverlay = !buildMode && overlayMode === 'power';
 
   const handleTileClick = (tile: TileCoord) => {
     if (!buildMode) return;
@@ -198,10 +200,12 @@ function GameShellInner({
             <IsoViewport
               state={game}
               overlayMode={viewportOverlay}
+              showPowerOverlay={showPowerOverlay}
               selectedItemId={selectedItemId}
               buildObjectType={buildMode && buildTool === 'place' ? selectedBuildObject : null}
               buildRotation={buildRotation}
               demolishMode={buildMode && buildTool === 'demolish'}
+              canPlaceObject={gridEngine?.canPlaceObject}
               onTileClick={handleTileClick}
               onItemSelect={handleItemSelect}
             />
@@ -286,6 +290,7 @@ export function GameShell({
         <GameShellInner
           IsoViewport={IsoViewport}
           ServerCutawayCanvas={ServerCutawayCanvas}
+          gridEngine={gridEngine}
         />
       </GameEnginesContext.Provider>
     </GameStoreContext.Provider>

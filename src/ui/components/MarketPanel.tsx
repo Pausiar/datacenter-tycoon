@@ -96,6 +96,8 @@ export function MarketPanel() {
             </h3>
             <DonutChart
               slices={donutSlices}
+              size={156}
+              strokeWidth={22}
               centerTop={formatPercent(game.playerMarketSharePct, game.locale, 1)}
               centerBottom={t('market.playerBadge', undefined, game.locale)}
             />
@@ -108,6 +110,7 @@ export function MarketPanel() {
             <MultiLineChart
               series={lineSeries}
               labels={lineLabels}
+              height={155}
               minY={0}
               maxY={45}
               formatY={(v) => `${v.toFixed(0)}%`}
