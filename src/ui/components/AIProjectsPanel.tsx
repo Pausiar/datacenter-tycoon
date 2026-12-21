@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BrainCircuit,
   CheckCircle2,
   Cpu,
@@ -7,6 +8,7 @@ import {
   Plus,
   Rocket,
   Terminal,
+  Trash2,
 } from 'lucide-react';
 import { API_PRICING_TIERS, DATASETS, MODEL_SIZE_CONFIGS, getDatasetById, getModelSizeConfig } from '@/data';
 import {
@@ -60,12 +62,27 @@ export function AIProjectsPanel() {
     game.servers.filter((s) => s.status !== 'faulted').map((s) => s.id),
   );
   const [publishTier, setPublishTier] = useState<ApiPriceTier>('standard');
+  const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const autoFollowRef = useRef<boolean>(true);
   const prevModelIdRef = useRef<string | null>(null);
 
   const selectedModel =
     game.models.find((m) => m.id === selectedModelId) ?? game.models[0] ?? null;
+
+  const getBlockingContract = (modelId: string) =>
+    game.activeContracts.find((c) => c.assignedModelId === modelId) ?? null;
+
+  const handleDiscardModel = (modelId: string) => {
+    const ok = dispatchAction({ type: 'DISCARD_MODEL', modelId });
+    if (ok) {
+      setConfirmDiscardId(null);
+      if (selectedModel?.id === modelId) {
+        const nextModel = game.models.find((m) => m.id !== modelId);
+        setSelectedModelId(nextModel?.id ?? null);
+      }
+    }
+  };
 
   useLayoutEffect(() => {
     const el = logContainerRef.current;
@@ -175,44 +192,101 @@ export function AIProjectsPanel() {
                 : model.status === 'ready'
                   ? 'bg-dc-energy/20 text-dc-energy'
                   : 'bg-dc-ai/20 text-dc-ai';
+            const blockingContract = getBlockingContract(model.id);
+            const canShowDiscard = model.status !== 'training';
+            const confirmingRow = confirmDiscardId === model.id;
+
             return (
-              <button
+              <div
                 key={model.id}
-                type="button"
-                onClick={() => {
-                  setCreating(false);
-                  setSelectedModelId(model.id);
-                }}
-                className={`w-full rounded-xl border p-3 text-left transition ${
+                className={`w-full rounded-xl border p-3 transition ${
                   active
                     ? 'border-dc-ai bg-dc-active text-dc-text'
                     : 'border-dc-border bg-dc-bg/70 text-dc-muted hover:border-dc-ai/40 hover:text-dc-text'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-dc-text">
-                    {model.name}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10px] text-dc-compute">
-                    {model.size}
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${statusColor}`}>
-                    {t(`ai.status.${model.status}`, undefined, game.locale)}
-                  </span>
-                  <span className="font-mono text-[10px] tabular-nums text-dc-muted">
-                    {model.status === 'training'
-                      ? formatPercent(model.progressPct, game.locale, 0)
-                      : `Q ${model.finalQuality?.overall ?? model.estimatedQuality.overall}`}
-                  </span>
-                </div>
-                {model.status === 'training' && (
-                  <div className="mt-2">
-                    <StatBar percent={model.progressPct} colorClass="bg-dc-ai" heightClass="h-1.5" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreating(false);
+                    setSelectedModelId(model.id);
+                    setConfirmDiscardId(null);
+                  }}
+                  className="w-full text-left"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-xs font-semibold text-dc-text">
+                      {model.name}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] text-dc-compute">
+                      {model.size}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${statusColor}`}>
+                      {t(`ai.status.${model.status}`, undefined, game.locale)}
+                    </span>
+                    <span className="font-mono text-[10px] tabular-nums text-dc-muted">
+                      {model.status === 'training'
+                        ? formatPercent(model.progressPct, game.locale, 0)
+                        : `Q ${model.finalQuality?.overall ?? model.estimatedQuality.overall}`}
+                    </span>
+                  </div>
+                  {model.status === 'training' && (
+                    <div className="mt-2">
+                      <StatBar percent={model.progressPct} colorClass="bg-dc-ai" heightClass="h-1.5" />
+                    </div>
+                  )}
+                </button>
+
+                {canShowDiscard && (
+                  <div className="mt-2 border-t border-dc-border/50 pt-2">
+                    {blockingContract ? (
+                      <div className="flex items-center gap-1 text-[10px] text-dc-energy">
+                        <AlertTriangle className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {t(
+                            'ai.discardBlockedByContract',
+                            { client: blockingContract.clientName },
+                            game.locale,
+                          )}
+                        </span>
+                      </div>
+                    ) : confirmingRow ? (
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate text-[10px] font-medium text-dc-danger">
+                          {t('ai.discardConfirm', { name: model.name }, game.locale)}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDiscardId(null)}
+                            className="rounded border border-dc-border bg-dc-surface px-1.5 py-0.5 text-[10px] text-dc-muted hover:text-dc-text"
+                          >
+                            {t('common.cancel', undefined, game.locale)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDiscardModel(model.id)}
+                            className="rounded bg-dc-danger px-1.5 py-0.5 text-[10px] font-semibold text-white hover:brightness-110"
+                          >
+                            {t('common.confirm', undefined, game.locale)}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDiscardId(model.id)}
+                        className="flex w-full items-center justify-center gap-1 rounded-md border border-dc-danger/35 bg-dc-danger/10 px-2 py-1 text-[10px] font-medium text-dc-danger transition hover:bg-dc-danger/20"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>{t('ai.discardModel', undefined, game.locale)}</span>
+                      </button>
+                    )}
                   </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
@@ -540,6 +614,68 @@ export function AIProjectsPanel() {
                       </button>
                     </div>
                   )}
+
+                  {selectedModel.status !== 'training' && (() => {
+                    const blockingContract = getBlockingContract(selectedModel.id);
+                    const confirmingDetail = confirmDiscardId === selectedModel.id;
+                    return (
+                      <div className="mt-3 border-t border-dc-border pt-3">
+                        {blockingContract ? (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              disabled
+                              className="flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-dc-border bg-dc-surface/50 px-3 py-1.5 text-[11px] font-medium text-dc-muted opacity-60"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>{t('ai.discardModel', undefined, game.locale)}</span>
+                            </button>
+                            <p className="flex items-start gap-1.5 text-[10px] text-dc-energy">
+                              <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                              <span>
+                                {t(
+                                  'ai.discardBlockedByContract',
+                                  { client: blockingContract.clientName },
+                                  game.locale,
+                                )}
+                              </span>
+                            </p>
+                          </div>
+                        ) : confirmingDetail ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dc-danger/45 bg-dc-danger/10 p-2">
+                            <span className="text-[11px] font-medium text-dc-danger">
+                              {t('ai.discardConfirm', { name: selectedModel.name }, game.locale)}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDiscardId(null)}
+                                className="rounded border border-dc-border bg-dc-surface px-2 py-1 text-[10px] text-dc-text"
+                              >
+                                {t('common.cancel', undefined, game.locale)}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDiscardModel(selectedModel.id)}
+                                className="rounded bg-dc-danger px-2.5 py-1 text-[10px] font-semibold text-white hover:brightness-110"
+                              >
+                                {t('common.confirm', undefined, game.locale)}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDiscardId(selectedModel.id)}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dc-danger/45 bg-dc-danger/10 px-3 py-1.5 text-[11px] font-medium text-dc-danger transition hover:bg-dc-danger/20"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>{t('ai.discardModel', undefined, game.locale)}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Live scrolling epoch terminal */}

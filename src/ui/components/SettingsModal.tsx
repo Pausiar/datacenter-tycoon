@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Globe,
+  HelpCircle,
   RotateCcw,
   Save,
   Settings,
@@ -16,7 +17,11 @@ import { useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
 import { ModalShell } from './ModalShell';
 
-export function SettingsModal() {
+export interface SettingsModalProps {
+  onReplayTutorial?: () => void;
+}
+
+export function SettingsModal({ onReplayTutorial }: SettingsModalProps = {}) {
   const game = useGameStore((s) => s.game);
   const lastSavedAtIso = useGameStore((s) => s.lastSavedAtIso);
   const closeModal = useGameStore((s) => s.closeModal);
@@ -163,6 +168,29 @@ export function SettingsModal() {
           </button>
         </div>
 
+        {/* Replay Tutorial */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dc-border bg-dc-bg/70 p-4">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-dc-compute" />
+            <div>
+              <span className="block text-xs font-medium text-dc-text">
+                {t('settings.replayTutorial', undefined, game.locale)}
+              </span>
+              <span className="mt-0.5 block text-[11px] text-dc-muted">
+                {t('settings.replayTutorialDesc', undefined, game.locale)}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onReplayTutorial?.()}
+            className="flex shrink-0 items-center gap-1.5 rounded-lg border border-dc-compute/50 bg-dc-compute/15 px-3 py-1.5 text-xs font-semibold text-dc-compute transition hover:bg-dc-compute/25"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+            <span>{t('settings.replayTutorial', undefined, game.locale)}</span>
+          </button>
+        </div>
+
         {/* Save / Export / Import */}
         <div className="space-y-3 rounded-xl border border-dc-border bg-dc-bg/70 p-4">
           <div className="flex items-center justify-between text-xs">
@@ -263,7 +291,8 @@ export function SettingsModal() {
 
         {/* Credits */}
         <div className="border-t border-dc-border pt-3 text-center font-mono text-[10px] text-dc-muted">
-          {t('app.title', undefined, game.locale)} · v0.2 · {t('app.subtitle', undefined, game.locale)}
+          {t('settings.versionLabel', undefined, game.locale)} ·{' '}
+          {t('app.subtitle', undefined, game.locale)}
         </div>
       </div>
     </ModalShell>
