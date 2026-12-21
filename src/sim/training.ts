@@ -21,6 +21,7 @@ const SIZE_EFFICIENCY_MOD: Record<AIModelSize, number> = {
   '3B': 2,
   '7B': -2,
   '13B': -5,
+  '30B': -8,
 };
 
 export function getPhaseForProgress(progressPct: number): AITrainingPhase {

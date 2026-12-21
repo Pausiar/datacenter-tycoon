@@ -16,7 +16,7 @@ import type {
   ServerBuildSpec,
 } from './types';
 
-export const SIM_SCHEMA_VERSION = 1;
+export const SIM_SCHEMA_VERSION = 2;
 
 export const SIM_CONSTANTS = {
   TICKS_PER_HOUR: 6,
@@ -48,6 +48,25 @@ export const SIM_CONSTANTS = {
   SLA_PENALTY_RATE: 0.25,
   TRAINING_LOG_STEP_PCT: 2.5,
   STARTING_REPUTATION: 25,
+  // Etapa 2 defaults
+  BASE_DAILY_RP_RATE: 2,
+  CANDIDATE_POOL_MIN: 6,
+  CANDIDATE_POOL_MAX: 8,
+  CANDIDATE_REFRESH_DAYS: 7,
+  CANDIDATE_REFRESH_FEE_EUR: 500,
+  HIRING_FEE_RATIO: 0.25,
+  SEVERANCE_PAY_RATIO: 0.5,
+  TRAINING_COURSE_COST_EUR: 1500,
+  TRAINING_COURSE_DAYS: 5,
+  DEFAULT_BONUS_EUR: 1000,
+  EVENTS_GRACE_PERIOD_DAYS: 5,
+  EVENTS_CHECK_INTERVAL_MIN_DAYS: 5,
+  EVENTS_CHECK_INTERVAL_MAX_DAYS: 8,
+  EVENTS_MAX_ACTIVE: 2,
+  EVENTS_MAX_HISTORY: 40,
+  DEFAULT_AUTO_MAINTAIN_THRESHOLD: 65,
+  DEFAULT_DAILY_AUTO_BUDGET_EUR: 5000,
+  TECH_AUTO_REPAIR_DISCOUNT: 0.35,
 } as const;
 
 export const PHASE_RANGES: Record<AITrainingPhase, { startPct: number; endPct: number }> = {
@@ -141,6 +160,24 @@ export interface EconomyEngine {
 export interface RivalsEngine {
   recalculateMarketShares(state: GameState): GameState;
   stepRivalsDaily(state: GameState): GameState;
+}
+
+export interface StaffEngine {
+  generateCandidatePool(state: GameState, count?: number): GameState;
+  stepStaffDaily(state: GameState): GameState;
+  stepStaffAutomation(state: GameState): GameState;
+}
+
+export interface ResearchEngine {
+  hasResearch(state: GameState, nodeId: string): boolean;
+  getMaxParallelResearchSlots(state: GameState): number;
+  stepResearch(state: GameState): GameState;
+}
+
+export interface EventsEngine {
+  stepEventsTick(state: GameState): GameState;
+  stepEventsDaily(state: GameState): GameState;
+  resolveEvent(state: GameState, eventId: string, choiceId: string): ActionResult;
 }
 
 export interface SimEngineApi {

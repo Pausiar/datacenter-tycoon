@@ -1,10 +1,19 @@
 import { CONTRACT_TEMPLATES } from '@/data/clients';
 import { getFacilityDefById } from '@/data/facilities';
 import { RIVAL_DEFINITIONS } from '@/data/rivals';
+import {
+  EMPLOYEE_FIRST_NAMES,
+  EMPLOYEE_LAST_NAMES,
+  EMPLOYEE_SENIORITY_DEFS,
+  getEmployeeRoleDef,
+} from '@/data/staff';
 import { SIM_CONSTANTS, SIM_SCHEMA_VERSION } from './contracts';
-import { createRngState, randomInt } from './rng';
+import { createRngState, randomInt, nextRandom } from './rng';
 import type {
   ContractOffer,
+  EmployeeCandidate,
+  EmployeeSeniority,
+  FacilityId,
   FacilityInstance,
   FacilityTelemetry,
   GameLocale,
@@ -13,7 +22,9 @@ import type {
   RackInstance,
   RivalId,
   RivalState,
+  RngState,
 } from './types';
+import { EMPLOYEE_ROLES } from './types';
 
 export interface CreateInitialStateOptions {
   companyName?: string;
@@ -23,7 +34,7 @@ export interface CreateInitialStateOptions {
 
 export const DEFAULT_COMPANY_NAME = 'NeuroByte AI Labs';
 
-function createIdleTelemetry(
+export function createIdleTelemetry(
   basePue: number,
   passiveCoolingKw: number,
   overheadPowerKw: number,
@@ -44,7 +55,142 @@ function createIdleTelemetry(
     powerCapFactor: 1,
     powerOverloaded: false,
     wearRatePerTick: 0.004,
+    upsBackupKw: 0,
+    upsAutonomyHours: 0,
+    powerOutageActive: false,
   };
+}
+
+export function createOfficeCFacilityInstance(
+  firstGridItemId: number,
+): { facility: FacilityInstance; nextGridItemId: number } {
+  const officeDef = getFacilityDefById('office-c');
+  const gridItems: GridItem[] = [
+    {
+      id: `item_${firstGridItemId}`,
+      facilityId: 'office-c',
+      objectType: 'office_glass',
+      gridX: 8,
+      gridY: 0,
+      width: 4,
+      height: 2,
+      rotation: 0,
+      wallMounted: false,
+      fixed: true,
+    },
+    {
+      id: `item_${firstGridItemId + 1}`,
+      facilityId: 'office-c',
+      objectType: 'electrical_panel',
+      gridX: 0,
+      gridY: 5,
+      width: 1,
+      height: 1,
+      rotation: 0,
+      wallMounted: true,
+      fixed: true,
+    },
+  ];
+
+  return {
+    facility: {
+      id: 'office-c',
+      unlocked: false,
+      purchasedAtDay: null,
+      maxPowerKw: officeDef.baseMaxPowerKw,
+      appliedUpgradeIds: [],
+      gridItems,
+      telemetry: createIdleTelemetry(
+        officeDef.basePue,
+        officeDef.passiveCoolingKw,
+        officeDef.baseOverheadKw,
+        officeDef.ambientTempC,
+      ),
+    },
+    nextGridItemId: firstGridItemId + 2,
+  };
+}
+
+export function generateDeterministicCandidates(
+  initialRng: RngState,
+  currentDay: number,
+  startCandidateCounter: number,
+  count: number = 7,
+): { candidates: EmployeeCandidate[]; nextRng: RngState; nextCandidateCounter: number } {
+  let rng = initialRng;
+  let counter = startCandidateCounter;
+  const candidates: EmployeeCandidate[] = [];
+
+  for (let i = 0; i < count; i++) {
+    // Guarantee broad role coverage across the initial pool
+    const role =
+      i < EMPLOYEE_ROLES.length
+        ? EMPLOYEE_ROLES[i]
+        : EMPLOYEE_ROLES[
+            (() => {
+              const r = randomInt(rng, 0, EMPLOYEE_ROLES.length - 1);
+              rng = r.next;
+              return r.value;
+            })()
+          ];
+
+    const roleDef = getEmployeeRoleDef(role);
+
+    const senRoll = nextRandom(rng);
+    rng = senRoll.next;
+    let seniority: EmployeeSeniority = 'junior';
+    if (senRoll.value >= 0.88) seniority = 'lead';
+    else if (senRoll.value >= 0.62) seniority = 'senior';
+    else if (senRoll.value >= 0.28) seniority = 'mid';
+
+    const senDef = EMPLOYEE_SENIORITY_DEFS.find((s) => s.id === seniority)!;
+
+    const firstRoll = randomInt(rng, 0, EMPLOYEE_FIRST_NAMES.length - 1);
+    rng = firstRoll.next;
+    const lastRoll = randomInt(rng, 0, EMPLOYEE_LAST_NAMES.length - 1);
+    rng = lastRoll.next;
+    const starRoll = randomInt(rng, senDef.starsRange[0], senDef.starsRange[1]);
+    rng = starRoll.next;
+    const expRoll = randomInt(rng, senDef.experienceRange[0], senDef.experienceRange[1]);
+    rng = expRoll.next;
+    const prodRoll = nextRandom(rng);
+    rng = prodRoll.next;
+    const salaryJitter = nextRandom(rng);
+    rng = salaryJitter.next;
+    const avatarRoll = randomInt(rng, 1, 99999);
+    rng = avatarRoll.next;
+
+    const productivity =
+      Math.round(
+        (senDef.productivityRange[0] +
+          prodRoll.value * (senDef.productivityRange[1] - senDef.productivityRange[0])) *
+          100,
+      ) / 100;
+
+    const rawSalary =
+      roleDef.baseSalaryMinEur +
+      (roleDef.baseSalaryMaxEur - roleDef.baseSalaryMinEur) *
+        Math.min(1, Math.max(0, senDef.salaryMultiplier + (salaryJitter.value - 0.5) * 0.14));
+    const monthlySalaryEur = Math.round(rawSalary / 50) * 50;
+    const hiringFeeEur = Math.round(monthlySalaryEur * SIM_CONSTANTS.HIRING_FEE_RATIO);
+
+    candidates.push({
+      id: `cand_${counter}`,
+      name: `${EMPLOYEE_FIRST_NAMES[firstRoll.value]} ${EMPLOYEE_LAST_NAMES[lastRoll.value]}`,
+      role,
+      seniority,
+      stars: starRoll.value as 1 | 2 | 3 | 4 | 5,
+      experience: expRoll.value,
+      productivity,
+      monthlySalaryEur,
+      hiringFeeEur,
+      avatarSeed: avatarRoll.value,
+      expiresAtDay: currentDay + SIM_CONSTANTS.CANDIDATE_REFRESH_DAYS,
+    });
+    counter += 1;
+  }
+
+  return { candidates, nextRng: rng, nextCandidateCounter: counter };
 }
 
 export function createInitialGameState(
@@ -147,7 +293,9 @@ export function createInitialGameState(
     },
   ];
 
-  const facilities: Record<'garage' | 'nave-b1', FacilityInstance> = {
+  const officeC = createOfficeCFacilityInstance(7);
+
+  const facilities: Record<FacilityId, FacilityInstance> = {
     garage: {
       id: 'garage',
       unlocked: true,
@@ -176,6 +324,7 @@ export function createInitialGameState(
         naveDef.ambientTempC,
       ),
     },
+    'office-c': officeC.facility,
   };
 
   const rivals: RivalState[] = RIVAL_DEFINITIONS.map((def) => {
@@ -214,6 +363,14 @@ export function createInitialGameState(
     }),
   );
 
+  // Derive a separate RNG stream so adding Etapa 2 candidates does not shift v1 rival/offer rolls.
+  const generatedPool = generateDeterministicCandidates(
+    createRngState((rng.seed ^ 0x51a7f00d) >>> 0),
+    1,
+    1,
+    7,
+  );
+
   return {
     schemaVersion: SIM_SCHEMA_VERSION,
     companyName,
@@ -248,6 +405,8 @@ export function createInitialGameState(
         electricityCostEur: 0,
         maintenanceCostEur: 0,
         rentCostEur: 0,
+        salaryCostEur: 0,
+        researchCostEur: 0,
         capexEur: 0,
         kwhConsumed: 0,
         pueSum: 0,
@@ -282,22 +441,50 @@ export function createInitialGameState(
       },
     ],
     reputation: SIM_CONSTANTS.STARTING_REPUTATION,
+    employees: [],
+    candidatePool: generatedPool.candidates,
+    candidateRefreshDay: 1 + SIM_CONSTANTS.CANDIDATE_REFRESH_DAYS,
+    research: {
+      pointsRp: 0,
+      dailyRpRate: SIM_CONSTANTS.BASE_DAILY_RP_RATE,
+      unlockedNodeIds: [],
+      activeProjects: [],
+    },
+    events: {
+      enabled: true,
+      activeEvents: [],
+      pendingModalEventId: null,
+      history: [],
+      nextCheckDay: SIM_CONSTANTS.EVENTS_GRACE_PERIOD_DAYS + 1,
+      componentPriceMultipliers: {},
+    },
+    automation: {
+      autoRepairEnabled: true,
+      autoMaintainThreshold: SIM_CONSTANTS.DEFAULT_AUTO_MAINTAIN_THRESHOLD,
+      dailyAutoBudgetEur: SIM_CONSTANTS.DEFAULT_DAILY_AUTO_BUDGET_EUR,
+      buildQueue: [],
+    },
     nextIds: {
       server: 1,
       template: 1,
       rack: 2,
-      gridItem: 7,
+      gridItem: officeC.nextGridItemId,
       model: 1,
       contract: 1,
       offer: starterOffers.length + 1,
       notification: 2,
       log: 1,
+      employee: 1,
+      candidate: generatedPool.nextCandidateCounter,
+      event: 1,
+      buildOrder: 1,
     },
     flags: {
       liquidityCrisisActive: false,
       firstServerBuilt: false,
       firstModelPublished: false,
       secondFacilityUnlocked: false,
+      thirdFacilityUnlocked: false,
     },
   };
 }

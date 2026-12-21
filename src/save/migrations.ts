@@ -1,19 +1,19 @@
-import { SIM_SCHEMA_VERSION } from '@/sim/contracts';
-import type { GameState, SaveEnvelope } from '@/sim/types';
+import { RIVAL_DEFINITIONS } from '@/data/rivals';
+import { SIM_CONSTANTS, SIM_SCHEMA_VERSION } from '@/sim/contracts';
+import {
+  createOfficeCFacilityInstance,
+  generateDeterministicCandidates,
+} from '@/sim/initialState';
+import type { GameState, RivalId, RngState, SaveEnvelope } from '@/sim/types';
 
 export const SCHEMA_VERSION = SIM_SCHEMA_VERSION;
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';
 
 export type ValidationResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: string };
 
 type MigrationFn = (rawState: Record<string, unknown>) => Record<string, unknown>;
-
-const MIGRATIONS: Record<number, MigrationFn> = {
-  // Future migrations go here, e.g.:
-  // 1: (state) => ({ ...state, schemaVersion: 2, ... }),
-};
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -22,6 +22,165 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
+
+function patchTelemetryDefaults(rawFacility: Record<string, unknown>): Record<string, unknown> {
+  const telemetry = isPlainObject(rawFacility.telemetry) ? rawFacility.telemetry : {};
+  return {
+    ...rawFacility,
+    telemetry: {
+      ...telemetry,
+      upsBackupKw: isFiniteNumber(telemetry.upsBackupKw) ? telemetry.upsBackupKw : 0,
+      upsAutonomyHours: isFiniteNumber(telemetry.upsAutonomyHours)
+        ? telemetry.upsAutonomyHours
+        : 0,
+      powerOutageActive:
+        typeof telemetry.powerOutageActive === 'boolean' ? telemetry.powerOutageActive : false,
+    },
+  };
+}
+
+function patchFinanceRecordDefaults(rawRecord: unknown): unknown {
+  if (!isPlainObject(rawRecord)) return rawRecord;
+  return {
+    ...rawRecord,
+    salaryCostEur: isFiniteNumber(rawRecord.salaryCostEur) ? rawRecord.salaryCostEur : 0,
+    researchCostEur: isFiniteNumber(rawRecord.researchCostEur) ? rawRecord.researchCostEur : 0,
+  };
+}
+
+function migrateV1ToV2(rawState: Record<string, unknown>): Record<string, unknown> {
+  const clock = isPlainObject(rawState.clock) ? rawState.clock : {};
+  const day = isFiniteNumber(clock.day) ? Math.max(1, Math.floor(clock.day)) : 1;
+
+  const nextIds = isPlainObject(rawState.nextIds) ? { ...rawState.nextIds } : {};
+  const startGridItemId = isFiniteNumber(nextIds.gridItem)
+    ? Math.max(7, Math.floor(nextIds.gridItem))
+    : 7;
+
+  const rawFacilities = isPlainObject(rawState.facilities) ? rawState.facilities : {};
+  const garage = isPlainObject(rawFacilities.garage)
+    ? patchTelemetryDefaults(rawFacilities.garage)
+    : rawFacilities.garage;
+  const naveB1 = isPlainObject(rawFacilities['nave-b1'])
+    ? patchTelemetryDefaults(rawFacilities['nave-b1'])
+    : rawFacilities['nave-b1'];
+
+  let officeC = rawFacilities['office-c'];
+  let updatedGridItemId = startGridItemId;
+  if (!isPlainObject(officeC)) {
+    const created = createOfficeCFacilityInstance(startGridItemId);
+    officeC = created.facility as unknown as Record<string, unknown>;
+    updatedGridItemId = created.nextGridItemId;
+  } else {
+    officeC = patchTelemetryDefaults(officeC);
+  }
+
+  const rawEconomy = isPlainObject(rawState.economy) ? rawState.economy : {};
+  const rawAccumulator = isPlainObject(rawEconomy.dayAccumulator)
+    ? rawEconomy.dayAccumulator
+    : {};
+  const rawHistory = Array.isArray(rawEconomy.financeHistory) ? rawEconomy.financeHistory : [];
+
+  const rivalColorMap = new Map<RivalId, string>(
+    RIVAL_DEFINITIONS.map((def) => [def.id, def.color]),
+  );
+  const rawRivals = Array.isArray(rawState.rivals) ? rawState.rivals : [];
+  const updatedRivals = rawRivals.map((rival) => {
+    if (!isPlainObject(rival)) return rival;
+    const id = rival.id as RivalId;
+    const nextColor = rivalColorMap.get(id);
+    return nextColor ? { ...rival, color: nextColor } : rival;
+  });
+
+  const rawRng = isPlainObject(rawState.rng) && isFiniteNumber(rawState.rng.seed)
+    ? ({ seed: rawState.rng.seed } satisfies RngState)
+    : ({ seed: 1337 } satisfies RngState);
+
+  const generatedPool = generateDeterministicCandidates(rawRng, day, 1, 7);
+
+  const rawFlags = isPlainObject(rawState.flags) ? rawState.flags : {};
+
+  return {
+    ...rawState,
+    schemaVersion: 2,
+    rng: isPlainObject(rawState.rng) ? rawState.rng : generatedPool.nextRng,
+    facilities: {
+      ...rawFacilities,
+      garage,
+      'nave-b1': naveB1,
+      'office-c': officeC,
+    },
+    economy: {
+      ...rawEconomy,
+      dayAccumulator: {
+        ...rawAccumulator,
+        salaryCostEur: isFiniteNumber(rawAccumulator.salaryCostEur)
+          ? rawAccumulator.salaryCostEur
+          : 0,
+        researchCostEur: isFiniteNumber(rawAccumulator.researchCostEur)
+          ? rawAccumulator.researchCostEur
+          : 0,
+      },
+      lastDaySummary: patchFinanceRecordDefaults(rawEconomy.lastDaySummary),
+      financeHistory: rawHistory.map(patchFinanceRecordDefaults),
+    },
+    rivals: updatedRivals,
+    employees: Array.isArray(rawState.employees) ? rawState.employees : [],
+    candidatePool: Array.isArray(rawState.candidatePool)
+      ? rawState.candidatePool
+      : generatedPool.candidates,
+    candidateRefreshDay: isFiniteNumber(rawState.candidateRefreshDay)
+      ? rawState.candidateRefreshDay
+      : day + SIM_CONSTANTS.CANDIDATE_REFRESH_DAYS,
+    research: isPlainObject(rawState.research)
+      ? rawState.research
+      : {
+          pointsRp: 0,
+          dailyRpRate: SIM_CONSTANTS.BASE_DAILY_RP_RATE,
+          unlockedNodeIds: [],
+          activeProjects: [],
+        },
+    events: isPlainObject(rawState.events)
+      ? rawState.events
+      : {
+          enabled: true,
+          activeEvents: [],
+          pendingModalEventId: null,
+          history: [],
+          nextCheckDay: Math.max(SIM_CONSTANTS.EVENTS_GRACE_PERIOD_DAYS + 1, day + 3),
+          componentPriceMultipliers: {},
+        },
+    automation: isPlainObject(rawState.automation)
+      ? rawState.automation
+      : {
+          autoRepairEnabled: true,
+          autoMaintainThreshold: SIM_CONSTANTS.DEFAULT_AUTO_MAINTAIN_THRESHOLD,
+          dailyAutoBudgetEur: SIM_CONSTANTS.DEFAULT_DAILY_AUTO_BUDGET_EUR,
+          buildQueue: [],
+        },
+    nextIds: {
+      ...nextIds,
+      gridItem: updatedGridItemId,
+      employee: isFiniteNumber(nextIds.employee) ? nextIds.employee : 1,
+      candidate: isFiniteNumber(nextIds.candidate)
+        ? nextIds.candidate
+        : generatedPool.nextCandidateCounter,
+      event: isFiniteNumber(nextIds.event) ? nextIds.event : 1,
+      buildOrder: isFiniteNumber(nextIds.buildOrder) ? nextIds.buildOrder : 1,
+    },
+    flags: {
+      ...rawFlags,
+      thirdFacilityUnlocked:
+        typeof rawFlags.thirdFacilityUnlocked === 'boolean'
+          ? rawFlags.thirdFacilityUnlocked
+          : false,
+    },
+  };
+}
+
+const MIGRATIONS: Record<number, MigrationFn> = {
+  1: migrateV1ToV2,
+};
 
 export function validateGameState(value: unknown): ValidationResult<GameState> {
   if (!isPlainObject(value)) {
@@ -58,7 +217,11 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
     return { ok: false, error: 'Invalid clock state' };
   }
 
-  if (value.activeFacilityId !== 'garage' && value.activeFacilityId !== 'nave-b1') {
+  if (
+    value.activeFacilityId !== 'garage' &&
+    value.activeFacilityId !== 'nave-b1' &&
+    value.activeFacilityId !== 'office-c'
+  ) {
     return { ok: false, error: 'Invalid activeFacilityId' };
   }
 
@@ -66,8 +229,12 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
     return { ok: false, error: 'Invalid facilities object' };
   }
 
-  if (!isPlainObject(value.facilities.garage) || !isPlainObject(value.facilities['nave-b1'])) {
-    return { ok: false, error: 'Missing required facilities (garage, nave-b1)' };
+  if (
+    !isPlainObject(value.facilities.garage) ||
+    !isPlainObject(value.facilities['nave-b1']) ||
+    !isPlainObject(value.facilities['office-c'])
+  ) {
+    return { ok: false, error: 'Missing required facilities (garage, nave-b1, office-c)' };
   }
 
   if (!isPlainObject(value.economy) || !isFiniteNumber(value.economy.balanceEur)) {
@@ -100,6 +267,38 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
 
   if (!isFiniteNumber(value.reputation) || !isFiniteNumber(value.playerMarketSharePct)) {
     return { ok: false, error: 'Invalid reputation or playerMarketSharePct' };
+  }
+
+  if (!Array.isArray(value.employees) || !Array.isArray(value.candidatePool)) {
+    return { ok: false, error: 'Invalid staff arrays (employees, candidatePool)' };
+  }
+
+  if (
+    !isPlainObject(value.research) ||
+    !isFiniteNumber(value.research.pointsRp) ||
+    !Array.isArray(value.research.unlockedNodeIds) ||
+    !Array.isArray(value.research.activeProjects)
+  ) {
+    return { ok: false, error: 'Invalid research state' };
+  }
+
+  if (
+    !isPlainObject(value.events) ||
+    typeof value.events.enabled !== 'boolean' ||
+    !Array.isArray(value.events.activeEvents) ||
+    !Array.isArray(value.events.history)
+  ) {
+    return { ok: false, error: 'Invalid events state' };
+  }
+
+  if (
+    !isPlainObject(value.automation) ||
+    typeof value.automation.autoRepairEnabled !== 'boolean' ||
+    !isFiniteNumber(value.automation.autoMaintainThreshold) ||
+    !isFiniteNumber(value.automation.dailyAutoBudgetEur) ||
+    !Array.isArray(value.automation.buildQueue)
+  ) {
+    return { ok: false, error: 'Invalid automation state' };
   }
 
   return { ok: true, value: value as unknown as GameState };

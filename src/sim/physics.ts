@@ -144,6 +144,9 @@ export function stepFacilityPhysics(
     powerCapFactor,
     powerOverloaded,
     wearRatePerTick,
+    upsBackupKw: prevTelemetry.upsBackupKw ?? 0,
+    upsAutonomyHours: prevTelemetry.upsAutonomyHours ?? 0,
+    powerOutageActive: prevTelemetry.powerOutageActive ?? false,
   };
 
   const newlyFaultedNames: string[] = [];

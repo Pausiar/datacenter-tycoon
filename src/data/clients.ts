@@ -47,6 +47,17 @@ export const MODEL_SIZE_CONFIGS: readonly ModelSizeConfig[] = [
     inferenceEfficiency: 0.55,
     baseApiDemandUnits: 520,
   },
+  {
+    size: '30B',
+    labelKey: 'ai.size.30B',
+    minVramGb: 192,
+    requiredWorkTflopsH: 48000,
+    setupCostEur: 22000,
+    archBaseQuality: 78,
+    inferenceEfficiency: 0.35,
+    baseApiDemandUnits: 860,
+    requiresResearchId: 'ai_distributed_30b',
+  },
 ] as const;
 
 export const API_PRICING_TIERS: readonly ClientPricingTierConfig[] = [
@@ -180,6 +191,34 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     reputationReward: 12,
     penaltyRate: 0.25,
     maxStrikes: 3,
+  },
+  {
+    id: 'contract_eu_cloud_enterprise',
+    clientName: 'EuroNube Sovereign',
+    tier: 4,
+    requiredSpecialty: 'conversational',
+    minQuality: 84,
+    demandUnits: 540,
+    dailyPayoutEur: 7500,
+    durationDays: 25,
+    reputationReward: 16,
+    penaltyRate: 0.25,
+    maxStrikes: 3,
+    requiresResearchId: 'data_curated_enterprise',
+  },
+  {
+    id: 'contract_aero_sim_enterprise',
+    clientName: 'AeroCálculo Defensa',
+    tier: 4,
+    requiredSpecialty: 'reasoning',
+    minQuality: 88,
+    demandUnits: 620,
+    dailyPayoutEur: 11200,
+    durationDays: 28,
+    reputationReward: 20,
+    penaltyRate: 0.25,
+    maxStrikes: 3,
+    requiresResearchId: 'data_curated_enterprise',
   },
 ] as const;
 

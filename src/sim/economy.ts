@@ -14,6 +14,8 @@ function emptyDayAccumulator() {
     electricityCostEur: 0,
     maintenanceCostEur: 0,
     rentCostEur: 0,
+    salaryCostEur: 0,
+    researchCostEur: 0,
     capexEur: 0,
     kwhConsumed: 0,
     pueSum: 0,
@@ -113,6 +115,8 @@ export function closeDayEconomy(state: GameState): GameState {
   const electricityCostEur = roundTo(acc.electricityCostEur, 2);
   const maintenanceCostEur = roundTo(acc.maintenanceCostEur + dailyAutoMaintenanceEur, 2);
   const rentCostEur = roundTo(acc.rentCostEur, 2);
+  const salaryCostEur = roundTo(acc.salaryCostEur, 2);
+  const researchCostEur = roundTo(acc.researchCostEur, 2);
   const capexEur = roundTo(acc.capexEur, 2);
   const kwhConsumed = roundTo(acc.kwhConsumed, 2);
   const avgPue = acc.pueSamples > 0 ? roundTo(acc.pueSum / acc.pueSamples, 3) : 1.0;
@@ -125,7 +129,12 @@ export function closeDayEconomy(state: GameState): GameState {
   );
 
   const netProfitEur = roundTo(
-    operatingRevenue - electricityCostEur - maintenanceCostEur - rentCostEur,
+    operatingRevenue -
+      electricityCostEur -
+      maintenanceCostEur -
+      rentCostEur -
+      salaryCostEur -
+      researchCostEur,
     2,
   );
 
@@ -138,6 +147,8 @@ export function closeDayEconomy(state: GameState): GameState {
     electricityCostEur,
     maintenanceCostEur,
     rentCostEur,
+    salaryCostEur,
+    researchCostEur,
     capexEur,
     netProfitEur,
     kwhConsumed,

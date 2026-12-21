@@ -4,7 +4,7 @@ export const RIVAL_DEFINITIONS: readonly RivalDefinition[] = [
   {
     id: 'openajo',
     name: 'OpenAjo',
-    color: '#10B981',
+    color: '#A855F7',
     specialty: 'conversational',
     modelPrefix: 'OA',
     initialVersion: 'OA-4',
@@ -19,7 +19,7 @@ export const RIVAL_DEFINITIONS: readonly RivalDefinition[] = [
   {
     id: 'claudia',
     name: 'ClaudIA',
-    color: '#A855F7',
+    color: '#F97316',
     specialty: 'coding',
     modelPrefix: 'ClaudIA',
     initialVersion: 'ClaudIA-3.5',
@@ -64,7 +64,7 @@ export const RIVAL_DEFINITIONS: readonly RivalDefinition[] = [
   {
     id: 'metamente',
     name: 'MetaMente',
-    color: '#F59E0B',
+    color: '#EAB308',
     specialty: 'coding',
     modelPrefix: 'MetaMente',
     initialVersion: 'MetaMente-L',

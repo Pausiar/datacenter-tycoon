@@ -106,6 +106,25 @@ export const HARDWARE_COMPONENTS: readonly HardwareComponent[] = [
     storagePorts: 8,
     integratedNicGbps: 10,
   },
+  {
+    id: 'mb_xserver_gen2_4u',
+    slot: 'motherboard',
+    brand: 'X-Server',
+    name: 'Gen2 4U',
+    tier: 3,
+    priceEur: 3400,
+    idleWatts: 85,
+    loadWatts: 155,
+    formFactor: 'RACK_4U',
+    socket: 'SP6',
+    cpuSockets: 2,
+    memoryType: 'DDR5_ECC',
+    ramSlots: 12,
+    pcieGpuSlots: 6,
+    storagePorts: 10,
+    integratedNicGbps: 25,
+    requiresResearchId: 'hw_pcie5_backplane',
+  },
 
   // CPUs (3)
   {
@@ -243,6 +262,19 @@ export const HARDWARE_COMPONENTS: readonly HardwareComponent[] = [
     loadWatts: 500,
     vramGb: 48,
     tflopsFp16: 420,
+  },
+  {
+    id: 'gpu_compucore_h900',
+    slot: 'gpu',
+    brand: 'CompuCore',
+    name: 'H900',
+    tier: 3,
+    priceEur: 6900,
+    idleWatts: 70,
+    loadWatts: 650,
+    vramGb: 80,
+    tflopsFp16: 680,
+    requiresResearchId: 'hw_pcie5_backplane',
   },
 
   // Storage (3)
@@ -389,6 +421,18 @@ export const HARDWARE_COMPONENTS: readonly HardwareComponent[] = [
     idleWatts: 15,
     loadWatts: 32,
     bandwidthGbps: 100,
+  },
+  {
+    id: 'nic_netpulse_400g',
+    slot: 'network',
+    brand: 'NetPulse',
+    name: '400GbE Optical',
+    tier: 3,
+    priceEur: 1900,
+    idleWatts: 22,
+    loadWatts: 48,
+    bandwidthGbps: 400,
+    requiresResearchId: 'net_optical_400g',
   },
 ] as const;
 

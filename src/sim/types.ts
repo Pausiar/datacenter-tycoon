@@ -57,6 +57,7 @@ export interface HardwareComponent {
   coolingCapacityWatts?: number;
   bandwidthGbps?: number;
   integratedNicGbps?: number;
+  requiresResearchId?: string;
 }
 
 export interface ServerBuildSpec {
@@ -131,7 +132,7 @@ export interface ServerInstance {
   createdAtDay: number;
 }
 
-export type RackObjectType = 'workbench_rack' | 'rack_12u' | 'rack_24u';
+export type RackObjectType = 'workbench_rack' | 'rack_12u' | 'rack_24u' | 'rack_42u';
 
 export interface RackInstance {
   id: string;
@@ -159,15 +160,19 @@ export interface ClusterGroup {
   avgStorageReadGbps: number;
 }
 
-export type FacilityId = 'garage' | 'nave-b1';
+export type FacilityId = 'garage' | 'nave-b1' | 'office-c';
 
 export type PlaceableObjectType =
   | 'workbench_rack'
   | 'rack_12u'
   | 'rack_24u'
+  | 'rack_42u'
   | 'wall_extractor'
   | 'split_ac'
-  | 'chiller_compact';
+  | 'chiller_compact'
+  | 'liquid_cooling_unit'
+  | 'ups_basic'
+  | 'ups_industrial';
 
 export type DecorObjectType =
   | 'founder_desk'
@@ -183,7 +188,7 @@ export interface PlaceableObjectDef {
   id: PlaceableObjectType;
   nameKey: string;
   descriptionKey: string;
-  category: 'rack' | 'cooling';
+  category: 'rack' | 'cooling' | 'power';
   priceEur: number;
   width: number;
   height: number;
@@ -191,6 +196,9 @@ export interface PlaceableObjectDef {
   capacityU?: number;
   coolingCapacityKw?: number;
   powerDrawKw?: number;
+  upsCapacityKw?: number;
+  upsAutonomyHours?: number;
+  requiresResearchId?: string;
   allowedFacilityIds: FacilityId[];
   spriteKey: string;
 }
@@ -234,7 +242,7 @@ export interface FacilityDefinition {
   passiveCoolingKw: number;
   baseOverheadKw: number;
   ambientTempC: number;
-  theme: 'garage' | 'industrial';
+  theme: 'garage' | 'industrial' | 'corporate';
   blockedTiles: Array<{ x: number; y: number }>;
 }
 
@@ -253,6 +261,9 @@ export interface FacilityTelemetry {
   powerCapFactor: number;
   powerOverloaded: boolean;
   wearRatePerTick: number;
+  upsBackupKw: number;
+  upsAutonomyHours: number;
+  powerOutageActive: boolean;
 }
 
 export interface FacilityInstance {
@@ -266,7 +277,7 @@ export interface FacilityInstance {
 }
 
 export type AISpecialty = 'conversational' | 'coding' | 'reasoning';
-export type AIModelSize = '1B' | '3B' | '7B' | '13B';
+export type AIModelSize = '1B' | '3B' | '7B' | '13B' | '30B';
 export type AITrainingPhase =
   | 'pretraining'
   | 'finetuning'
@@ -286,6 +297,8 @@ export interface DatasetDefinition {
   specialtyBonus: AISpecialty | 'general';
   specialtyBonusPoints: number;
   isFreeStarter?: boolean;
+  isSynthetic?: boolean;
+  requiresResearchId?: string;
 }
 
 export interface ModelSizeConfig {
@@ -297,6 +310,7 @@ export interface ModelSizeConfig {
   archBaseQuality: number;
   inferenceEfficiency: number;
   baseApiDemandUnits: number;
+  requiresResearchId?: string;
 }
 
 export interface QualityBreakdown {
@@ -357,7 +371,7 @@ export interface ClientPricingTierConfig {
 export interface ContractTemplate {
   id: string;
   clientName: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4;
   requiredSpecialty: AISpecialty;
   minQuality: number;
   demandUnits: number;
@@ -366,6 +380,7 @@ export interface ContractTemplate {
   reputationReward: number;
   penaltyRate: number;
   maxStrikes: number;
+  requiresResearchId?: string;
 }
 
 export interface ContractOffer extends ContractTemplate {
@@ -377,7 +392,7 @@ export interface ActiveContract {
   id: string;
   templateId: string;
   clientName: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4;
   requiredSpecialty: AISpecialty;
   minQuality: number;
   assignedModelId: string;
@@ -404,6 +419,8 @@ export interface DailyFinanceRecord {
   electricityCostEur: number;
   maintenanceCostEur: number;
   rentCostEur: number;
+  salaryCostEur: number;
+  researchCostEur: number;
   capexEur: number;
   netProfitEur: number;
   kwhConsumed: number;
@@ -424,6 +441,8 @@ export interface EconomyState {
     electricityCostEur: number;
     maintenanceCostEur: number;
     rentCostEur: number;
+    salaryCostEur: number;
+    researchCostEur: number;
     capexEur: number;
     kwhConsumed: number;
     pueSum: number;
@@ -499,10 +518,241 @@ export interface NotificationItem {
     | 'hardware'
     | 'contract'
     | 'economy'
-    | 'rival';
+    | 'rival'
+    | 'staff'
+    | 'research'
+    | 'event';
   code: string;
   params?: Record<string, string | number>;
   read: boolean;
+}
+
+export type EmployeeRole =
+  | 'hardware_eng'
+  | 'ai_eng'
+  | 'researcher'
+  | 'data_scientist'
+  | 'maintenance_tech'
+  | 'sales';
+
+export const EMPLOYEE_ROLES: readonly EmployeeRole[] = [
+  'hardware_eng',
+  'ai_eng',
+  'researcher',
+  'data_scientist',
+  'maintenance_tech',
+  'sales',
+] as const;
+
+export type EmployeeSeniority = 'junior' | 'mid' | 'senior' | 'lead';
+
+export const EMPLOYEE_SENIORITIES: readonly EmployeeSeniority[] = [
+  'junior',
+  'mid',
+  'senior',
+  'lead',
+] as const;
+
+export interface EmployeeRoleDef {
+  id: EmployeeRole;
+  nameKey: string;
+  descriptionKey: string;
+  baseSalaryMinEur: number;
+  baseSalaryMaxEur: number;
+  color: string;
+  spriteKey: string;
+}
+
+export interface EmployeeSeniorityDef {
+  id: EmployeeSeniority;
+  nameKey: string;
+  salaryMultiplier: number;
+  starsRange: [1 | 2 | 3 | 4 | 5, 1 | 2 | 3 | 4 | 5];
+  experienceRange: [number, number];
+  productivityRange: [number, number];
+}
+
+export interface EmployeeInstance {
+  id: string;
+  name: string;
+  role: EmployeeRole;
+  seniority: EmployeeSeniority;
+  stars: 1 | 2 | 3 | 4 | 5;
+  experience: number;
+  productivity: number;
+  monthlySalaryEur: number;
+  motivation: number;
+  loyalty: number;
+  assignedFacilityId: FacilityId;
+  assignedProjectId: string | null;
+  trainingCourseDaysLeft: number;
+  resignationWarningDays: number;
+  avatarSeed: number;
+  hiredAtDay: number;
+}
+
+export interface EmployeeCandidate {
+  id: string;
+  name: string;
+  role: EmployeeRole;
+  seniority: EmployeeSeniority;
+  stars: 1 | 2 | 3 | 4 | 5;
+  experience: number;
+  productivity: number;
+  monthlySalaryEur: number;
+  hiringFeeEur: number;
+  avatarSeed: number;
+  expiresAtDay: number;
+}
+
+export type ResearchBranch =
+  | 'hardware'
+  | 'ai_architecture'
+  | 'cooling_power'
+  | 'networking_data'
+  | 'automation';
+
+export const RESEARCH_BRANCHES: readonly ResearchBranch[] = [
+  'hardware',
+  'ai_architecture',
+  'cooling_power',
+  'networking_data',
+  'automation',
+] as const;
+
+export interface ResearchEffect {
+  kind:
+    | 'unlock_component'
+    | 'unlock_object'
+    | 'unlock_model_size'
+    | 'unlock_action'
+    | 'unlock_contract_tier'
+    | 'idle_power_mult'
+    | 'io_speed_mult'
+    | 'training_vram_mult'
+    | 'training_speed_mult'
+    | 'model_base_quality_bonus'
+    | 'inference_efficiency_mult'
+    | 'pue_bonus'
+    | 'hvac_capacity_mult'
+    | 'electricity_rate_mult'
+    | 'thermal_throttle_threshold_bonus_c'
+    | 'multi_server_training_speed_mult'
+    | 'dataset_quality_mult'
+    | 'bulk_component_discount'
+    | 'wear_rate_mult'
+    | 'cyber_attack_mitigation'
+    | 'parallel_research_slots';
+  value?: number;
+  targetId?: string;
+}
+
+export interface ResearchNodeDef {
+  id: string;
+  branch: ResearchBranch;
+  tier: 1 | 2 | 3;
+  nameKey: string;
+  descriptionKey: string;
+  prereqIds: string[];
+  costRp: number;
+  costEur: number;
+  durationDays: number;
+  effects: ResearchEffect[];
+}
+
+export interface ActiveResearchProject {
+  nodeId: string;
+  startedAtDay: number;
+  progressDays: number;
+  durationDays: number;
+}
+
+export interface ResearchState {
+  pointsRp: number;
+  dailyRpRate: number;
+  unlockedNodeIds: string[];
+  activeProjects: ActiveResearchProject[];
+}
+
+export type GameEventKind =
+  | 'power_outage'
+  | 'heatwave'
+  | 'gpu_shortage'
+  | 'cyber_attack'
+  | 'hvac_failure'
+  | 'tech_fair'
+  | 'vip_contract'
+  | 'rival_breakthrough';
+
+export type EventSeverity = 'info' | 'warning' | 'danger' | 'opportunity';
+
+export interface EventChoiceDef {
+  id: string;
+  labelKey: string;
+  descriptionKey: string;
+  costEur?: number;
+  requiresResearchId?: string;
+}
+
+export interface GameEventDef {
+  kind: GameEventKind;
+  severity: EventSeverity;
+  titleKey: string;
+  descriptionKey: string;
+  weight: number;
+  minDurationTicks: number;
+  maxDurationTicks: number;
+  cooldownDays: number;
+  requiresUnlockedFacility?: boolean;
+  choices: EventChoiceDef[];
+}
+
+export interface ActiveGameEvent {
+  id: string;
+  kind: GameEventKind;
+  severity: EventSeverity;
+  titleKey: string;
+  descriptionKey: string;
+  params?: Record<string, string | number>;
+  targetFacilityId?: FacilityId;
+  startedAtDay: number;
+  remainingTicks: number;
+  resolved: boolean;
+  chosenOptionId: string | null;
+  choices: EventChoiceDef[];
+}
+
+export interface EventHistoryEntry {
+  id: string;
+  kind: GameEventKind;
+  day: number;
+  choiceId: string | null;
+}
+
+export interface EventsState {
+  enabled: boolean;
+  activeEvents: ActiveGameEvent[];
+  pendingModalEventId: string | null;
+  history: EventHistoryEntry[];
+  nextCheckDay: number;
+  componentPriceMultipliers: Partial<Record<ComponentSlot, number>>;
+}
+
+export interface AutoBuildOrder {
+  id: string;
+  templateId: string;
+  facilityId: FacilityId;
+  targetRackId: string;
+  remainingCount: number;
+  buyMissingParts: boolean;
+  createdAtDay: number;
+}
+
+export interface AutomationSettings {
+  autoRepairEnabled: boolean;
+  autoMaintainThreshold: number;
+  dailyAutoBudgetEur: number;
+  buildQueue: AutoBuildOrder[];
 }
 
 export interface GameClock {
@@ -526,6 +776,10 @@ export interface NextIdCounters {
   offer: number;
   notification: number;
   log: number;
+  employee: number;
+  candidate: number;
+  event: number;
+  buildOrder: number;
 }
 
 export interface GameFlags {
@@ -533,6 +787,7 @@ export interface GameFlags {
   firstServerBuilt: boolean;
   firstModelPublished: boolean;
   secondFacilityUnlocked: boolean;
+  thirdFacilityUnlocked: boolean;
 }
 
 export interface GameState {
@@ -558,6 +813,12 @@ export interface GameState {
   marketHistory: MarketHistoryPoint[];
   notifications: NotificationItem[];
   reputation: number;
+  employees: EmployeeInstance[];
+  candidatePool: EmployeeCandidate[];
+  candidateRefreshDay: number;
+  research: ResearchState;
+  events: EventsState;
+  automation: AutomationSettings;
   nextIds: NextIdCounters;
   flags: GameFlags;
 }
@@ -635,7 +896,62 @@ export type GameAction =
   | { type: 'SET_LOCALE'; locale: GameLocale }
   | { type: 'MARK_NOTIFICATION_READ'; notificationId: string }
   | { type: 'MARK_ALL_NOTIFICATIONS_READ' }
-  | { type: 'CLEAR_NOTIFICATIONS' };
+  | { type: 'CLEAR_NOTIFICATIONS' }
+  | {
+      type: 'MOVE_SERVER_TO_RACK';
+      serverId: string;
+      targetFacilityId: FacilityId;
+      targetRackId: string;
+    }
+  | { type: 'DISASSEMBLE_SERVER'; serverId: string }
+  | {
+      type: 'HIRE_EMPLOYEE';
+      candidateId: string;
+      assignedFacilityId?: FacilityId;
+    }
+  | { type: 'FIRE_EMPLOYEE'; employeeId: string }
+  | { type: 'REFRESH_CANDIDATES' }
+  | { type: 'GIVE_EMPLOYEE_BONUS'; employeeId: string; amountEur?: number }
+  | { type: 'RAISE_EMPLOYEE_SALARY'; employeeId: string }
+  | { type: 'TRAIN_EMPLOYEE'; employeeId: string }
+  | {
+      type: 'ASSIGN_EMPLOYEE_FACILITY';
+      employeeId: string;
+      facilityId: FacilityId;
+    }
+  | {
+      type: 'ASSIGN_EMPLOYEE_PROJECT';
+      employeeId: string;
+      projectId: string | null;
+    }
+  | { type: 'START_RESEARCH'; nodeId: string }
+  | { type: 'CANCEL_RESEARCH'; nodeId: string }
+  | {
+      type: 'GENERATE_SYNTHETIC_DATASET';
+      name?: string;
+      specialty?: AISpecialty;
+    }
+  | { type: 'RESOLVE_EVENT'; eventId: string; choiceId: string }
+  | { type: 'DISMISS_EVENT_MODAL' }
+  | { type: 'SET_EVENTS_ENABLED'; enabled: boolean }
+  | {
+      type: 'SET_AUTOMATION_SETTINGS';
+      settings: Partial<
+        Pick<
+          AutomationSettings,
+          'autoRepairEnabled' | 'autoMaintainThreshold' | 'dailyAutoBudgetEur'
+        >
+      >;
+    }
+  | {
+      type: 'ENQUEUE_AUTO_BUILD';
+      templateId: string;
+      facilityId: FacilityId;
+      targetRackId: string;
+      quantity: number;
+      buyMissingParts?: boolean;
+    }
+  | { type: 'CANCEL_AUTO_BUILD'; orderId: string };
 
 export interface ActionResult {
   state: GameState;

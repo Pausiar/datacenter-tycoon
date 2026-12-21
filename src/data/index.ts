@@ -3,4 +3,7 @@ export * from './facilities';
 export * from './datasets';
 export * from './clients';
 export * from './rivals';
+export * from './staff';
+export * from './research';
+export * from './events';
 export * from './initialState';
