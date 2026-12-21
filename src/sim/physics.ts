@@ -25,7 +25,7 @@ export function calculateThrottleAndWear(
   const criticalC = SIM_CONSTANTS.THERMAL_THROTTLE_CRITICAL_C + thresholdBonusC;
 
   if (temperatureC <= startC) {
-    return { throttleFactor: 1.0, wearRatePerTick: 0.004 };
+    return { throttleFactor: 1.0, wearRatePerTick: SIM_CONSTANTS.WEAR_RATE_NORMAL_PER_TICK };
   }
 
   if (temperatureC <= criticalC) {
@@ -33,11 +33,11 @@ export function calculateThrottleAndWear(
     const progress = (temperatureC - startC) / span;
     return {
       throttleFactor: roundTo(1.0 - progress * 0.35, 4),
-      wearRatePerTick: 0.015,
+      wearRatePerTick: SIM_CONSTANTS.WEAR_RATE_MILD_HOT_PER_TICK,
     };
   }
 
-  return { throttleFactor: 0.5, wearRatePerTick: 0.05 };
+  return { throttleFactor: 0.5, wearRatePerTick: SIM_CONSTANTS.WEAR_RATE_CRITICAL_HOT_PER_TICK };
 }
 
 export function getFacilityUpsTotals(
@@ -232,7 +232,7 @@ export function stepFacilityPhysics(
       return server;
     }
 
-    const workloadWearMult = server.workload === 'idle' ? 0.35 : 1.0;
+    const workloadWearMult = server.workload === 'idle' ? SIM_CONSTANTS.WEAR_IDLE_MULTIPLIER : 1.0;
     const nextWear = Math.min(100, roundTo(server.wear + wearRatePerTick * workloadWearMult, 4));
 
     if (nextWear >= 100) {

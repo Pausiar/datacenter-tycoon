@@ -5,8 +5,13 @@ import {
   createInitialGameState,
   gridEngine,
   mountServerToRack,
-  moveObject,
 } from '../index';
+import {
+  canMoveObject,
+  ensureFloorStandForServer,
+  findFreeFloorTile,
+  moveObject,
+} from '../grid';
 import type { ServerBuildSpec } from '../types';
 
 const TOWER_SPEC: ServerBuildSpec = {
@@ -139,5 +144,88 @@ describe('GridEngine and ClusterEngine', () => {
     expect(groups[0].totalComputeTflops).toBe(state.servers[0].stats.computeTflops);
     expect(groups[0].totalVramGb).toBe(16);
     expect(clusterEngine.getRackUsedUnits(state, 'rack_1')).toBe(4);
+  });
+
+  it('validates canMoveObject ignoring self tiles and preserves rack serverIds on moveObject', () => {
+    let state = createInitialGameState({ seed: 30 });
+    const workbench = state.facilities.garage.gridItems.find(
+      (i) => i.objectType === 'workbench_rack',
+    )!;
+    const asm = applyAction(state, {
+      type: 'ASSEMBLE_SERVER',
+      name: 'M-1',
+      spec: TOWER_SPEC,
+      rackId: workbench.rackId!,
+      facilityId: 'garage',
+      buyMissingParts: true,
+    });
+    expect(asm.ok).toBe(true);
+    state = asm.state;
+
+    // Shifting 1 tile right overlaps its own old tile (2,1) and must still be allowed
+    expect(canMoveObject(state, 'garage', workbench.id, workbench.gridX + 1, workbench.gridY).ok).toBe(true);
+    expect(gridEngine.canMoveObject?.(state, 'garage', workbench.id, workbench.gridX, workbench.gridY, 90).ok).toBe(true);
+
+    // Moving onto fixed electrical_panel is blocked
+    const panel = state.facilities.garage.gridItems.find((i) => i.objectType === 'electrical_panel')!;
+    expect(canMoveObject(state, 'garage', workbench.id, panel.gridX, panel.gridY).reasonCode).toBe('error.tileOccupied');
+    expect(canMoveObject(state, 'garage', panel.id, 0, 1).reasonCode).toBe('error.objectFixed');
+
+    const moved = moveObject(state, 'garage', workbench.id, workbench.gridX + 1, workbench.gridY, 0);
+    expect(moved.ok).toBe(true);
+    const movedItem = moved.state.facilities.garage.gridItems.find((i) => i.id === workbench.id)!;
+    expect(movedItem.gridX).toBe(workbench.gridX + 1);
+    expect(movedItem.gridY).toBe(workbench.gridY);
+    expect(movedItem.rackId).toBe(workbench.rackId);
+    const movedRack = moved.state.racks.find((r) => r.id === workbench.rackId)!;
+    expect(movedRack.gridX).toBe(workbench.gridX + 1);
+    expect(movedRack.serverIds).toEqual([state.servers[0].id]);
+  });
+
+  it('auto-places free floor_stand via findFreeFloorTile and ensureFloorStandForServer', () => {
+    let state = createInitialGameState({ seed: 31 });
+    state = { ...state, economy: { ...state.economy, balanceEur: -100 } };
+
+    const freeTile = findFreeFloorTile(state, 'garage', 1, 1);
+    expect(freeTile).not.toBeNull();
+
+    const ensured = ensureFloorStandForServer(state, 'garage', 2);
+    expect(ensured.ok).toBe(true);
+    expect(ensured.rackId).toBeTruthy();
+
+    const standRack = ensured.state.racks.find((r) => r.id === ensured.rackId)!;
+    expect(standRack.objectType).toBe('floor_stand');
+    expect(standRack.capacityU).toBe(4);
+    expect(standRack.label).toMatch(/^Suelo #/);
+    expect(ensured.state.economy.balanceEur).toBe(-100);
+  });
+
+  it('allows removing decor items including office_glass while keeping structural items fixed', () => {
+    let state = createInitialGameState({ seed: 32 });
+    const sofa = state.facilities.garage.gridItems.find((i) => i.objectType === 'sofa_rug')!;
+    const boxes = state.facilities.garage.gridItems.find((i) => i.objectType === 'cardboard_boxes')!;
+    const desk = state.facilities.garage.gridItems.find((i) => i.objectType === 'founder_desk')!;
+    const door = state.facilities.garage.gridItems.find((i) => i.objectType === 'garage_door')!;
+    const panel = state.facilities.garage.gridItems.find((i) => i.objectType === 'electrical_panel')!;
+
+    expect(gridEngine.removeObject(state, 'garage', door.id).errorCode).toBe('error.objectFixed');
+    expect(gridEngine.removeObject(state, 'garage', panel.id).errorCode).toBe('error.objectFixed');
+
+    for (const item of [sofa, boxes, desk]) {
+      const res = gridEngine.removeObject(state, 'garage', item.id);
+      expect(res.ok).toBe(true);
+      state = res.state;
+    }
+
+    // Unlock office-c and verify office_glass can be removed
+    state = {
+      ...state,
+      facilities: {
+        ...state.facilities,
+        'office-c': { ...state.facilities['office-c'], unlocked: true },
+      },
+    };
+    const glass = state.facilities['office-c'].gridItems.find((i) => i.objectType === 'office_glass')!;
+    expect(gridEngine.removeObject(state, 'office-c', glass.id).ok).toBe(true);
   });
 });

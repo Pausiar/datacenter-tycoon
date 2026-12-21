@@ -153,7 +153,7 @@ export function placeObject(
   }
 
   const def = getPlaceableById(objectType)!;
-  if (state.economy.balanceEur < def.priceEur) {
+  if (def.priceEur > 0 && state.economy.balanceEur < def.priceEur) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
 
@@ -165,13 +165,15 @@ export function placeObject(
   if (def.category === 'rack') {
     rackId = `rack_${state.nextIds.rack}`;
     const rackLabelPrefix =
-      objectType === 'workbench_rack'
-        ? 'Banco'
-        : objectType === 'rack_12u'
-          ? 'Rack 12U'
-          : objectType === 'rack_42u'
-            ? 'Rack 42U'
-            : 'Rack 24U';
+      objectType === 'floor_stand'
+        ? 'Suelo'
+        : objectType === 'workbench_rack'
+          ? 'Banco'
+          : objectType === 'rack_12u'
+            ? 'Rack 12U'
+            : objectType === 'rack_42u'
+              ? 'Rack 42U'
+              : 'Rack 24U';
     const newRack: RackInstance = {
       id: rackId,
       facilityId,
@@ -338,30 +340,30 @@ export function rotateObject(
   return { state: nextState, ok: true };
 }
 
-export function moveObject(
+export function canMoveObject(
   state: GameState,
   facilityId: FacilityId,
   itemId: string,
   gridX: number,
   gridY: number,
   rotation?: GridRotation,
-): ActionResult {
+): GridPlacementCheck {
   const facility = state.facilities[facilityId];
   if (!facility || !facility.unlocked) {
-    return { state, ok: false, errorCode: 'error.facilityLocked' };
+    return { ok: false, reasonCode: 'error.facilityLocked' };
   }
 
   const item = facility.gridItems.find((g) => g.id === itemId);
   if (!item) {
-    return { state, ok: false, errorCode: 'error.objectNotAllowed' };
+    return { ok: false, reasonCode: 'error.objectNotAllowed' };
   }
 
   if (item.fixed) {
-    return { state, ok: false, errorCode: 'error.objectFixed' };
+    return { ok: false, reasonCode: 'error.objectFixed' };
   }
 
   const targetRotation = rotation ?? item.rotation;
-  const check = checkTileFootprint(
+  return checkTileFootprint(
     state,
     facilityId,
     gridX,
@@ -372,9 +374,24 @@ export function moveObject(
     item.wallMounted,
     item.id,
   );
+}
+
+export function moveObject(
+  state: GameState,
+  facilityId: FacilityId,
+  itemId: string,
+  gridX: number,
+  gridY: number,
+  rotation?: GridRotation,
+): ActionResult {
+  const check = canMoveObject(state, facilityId, itemId, gridX, gridY, rotation);
   if (!check.ok) {
     return { state, ok: false, errorCode: check.reasonCode ?? 'error.tileOccupied' };
   }
+
+  const facility = state.facilities[facilityId];
+  const item = facility.gridItems.find((g) => g.id === itemId)!;
+  const targetRotation = rotation ?? item.rotation;
 
   const nextRacks = item.rackId
     ? state.racks.map((r) => (r.id === item.rackId ? { ...r, gridX, gridY } : r))
@@ -395,6 +412,61 @@ export function moveObject(
   };
 
   return { state: nextState, ok: true };
+}
+
+export function findFreeFloorTile(
+  state: GameState,
+  facilityId: FacilityId,
+  width: number = 1,
+  height: number = 1,
+): { x: number; y: number } | null {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) return null;
+
+  const facDef = getFacilityDefById(facilityId);
+  for (let y = 0; y <= facDef.gridHeight - height; y++) {
+    for (let x = 0; x <= facDef.gridWidth - width; x++) {
+      const check = checkTileFootprint(state, facilityId, x, y, width, height, 0, false);
+      if (check.ok) {
+        return { x, y };
+      }
+    }
+  }
+  return null;
+}
+
+export function ensureFloorStandForServer(
+  state: GameState,
+  facilityId: FacilityId,
+  requiredUnits: number = 2,
+  excludeRackId?: string,
+): { state: GameState; rackId: string | null; ok: boolean; errorCode?: string } {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { state, rackId: null, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  const freeTile = findFreeFloorTile(state, facilityId, 1, 1);
+  if (freeTile) {
+    const rackId = `rack_${state.nextIds.rack}`;
+    const placed = placeObject(state, facilityId, 'floor_stand', freeTile.x, freeTile.y, 0);
+    if (placed.ok) {
+      return { state: placed.state, rackId, ok: true };
+    }
+  }
+
+  const existingStand = state.racks.find(
+    (r) =>
+      r.facilityId === facilityId &&
+      r.objectType === 'floor_stand' &&
+      r.id !== excludeRackId &&
+      canRackFitServer(state, r.id, facilityId, requiredUnits),
+  );
+  if (existingStand) {
+    return { state, rackId: existingStand.id, ok: true };
+  }
+
+  return { state, rackId: null, ok: false, errorCode: 'error.noFreeFloorTile' };
 }
 
 export function canRackFitServer(
@@ -481,4 +553,5 @@ export const gridEngine: GridEngine = {
   placeObject,
   removeObject,
   rotateObject,
+  canMoveObject,
 };

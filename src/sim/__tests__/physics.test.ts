@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  SIM_CONSTANTS,
   applyAction,
   createInitialGameState,
   physicsEngine,
@@ -24,23 +25,42 @@ const HIGH_LOAD_4U: ServerBuildSpec = {
 };
 
 describe('PhysicsEngine (power, PUE, temperature, throttling, wear)', () => {
-  it('computes exact thermal throttling thresholds and wear rates', () => {
+  it('computes exact thermal throttling thresholds and slower v0.3 wear rates', () => {
     expect(physicsEngine.calculateThrottleAndWear(24)).toEqual({
       throttleFactor: 1,
-      wearRatePerTick: 0.004,
+      wearRatePerTick: SIM_CONSTANTS.WEAR_RATE_NORMAL_PER_TICK,
     });
     expect(physicsEngine.calculateThrottleAndWear(28)).toEqual({
       throttleFactor: 1,
-      wearRatePerTick: 0.004,
+      wearRatePerTick: SIM_CONSTANTS.WEAR_RATE_NORMAL_PER_TICK,
     });
 
     const mild = physicsEngine.calculateThrottleAndWear(33);
     expect(mild.throttleFactor).toBeCloseTo(0.825, 3);
-    expect(mild.wearRatePerTick).toBe(0.015);
+    expect(mild.wearRatePerTick).toBe(SIM_CONSTANTS.WEAR_RATE_MILD_HOT_PER_TICK);
 
     const critical = physicsEngine.calculateThrottleAndWear(42);
     expect(critical.throttleFactor).toBe(0.5);
-    expect(critical.wearRatePerTick).toBe(0.05);
+    expect(critical.wearRatePerTick).toBe(SIM_CONSTANTS.WEAR_RATE_CRITICAL_HOT_PER_TICK);
+  });
+
+  it('applies reduced idle wear multiplier to idle servers', () => {
+    let state = createInitialGameState({ seed: 58 });
+    state = { ...state, economy: { ...state.economy, balanceEur: 50000 } };
+    state = applyAction(state, {
+      type: 'ASSEMBLE_SERVER',
+      name: 'IDLE-1',
+      spec: HIGH_LOAD_4U,
+      rackId: 'rack_1',
+      facilityId: 'garage',
+      buyMissingParts: true,
+    }).state;
+    const step = physicsEngine.stepFacilityPhysics(state, 'garage');
+    expect(step.state.servers[0].workload).toBe('idle');
+    expect(step.state.servers[0].wear).toBeCloseTo(
+      step.telemetry.wearRatePerTick * SIM_CONSTANTS.WEAR_IDLE_MULTIPLIER,
+      4,
+    );
   });
 
   it('respects PUE floor of 1.10 and converges room temperature under heat load', () => {

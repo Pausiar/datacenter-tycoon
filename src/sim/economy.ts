@@ -1,13 +1,20 @@
 import { getComponentById } from '@/data/components';
 import { getDatasetById } from '@/data/datasets';
 import { getFacilityDefById } from '@/data/facilities';
+import { computeLoanTerms, getLoanOfferById, isLoanOfferEligible } from '@/data/loans';
 import { SIM_CONSTANTS } from './contracts';
 import type { EconomyEngine } from './contracts';
 import { getActiveEventModifiers } from './events';
 import { pushNotification, roundTo } from './notifications';
 import { getResearchModifiers, hasResearch } from './research';
 import { computeDailyPayrollEur, getDataScientistDatasetDiscount } from './staff';
-import type { ActionResult, DailyFinanceRecord, FacilityId, GameState } from './types';
+import type {
+  ActionResult,
+  ActiveLoan,
+  DailyFinanceRecord,
+  FacilityId,
+  GameState,
+} from './types';
 
 function emptyDayAccumulator() {
   return {
@@ -120,6 +127,34 @@ export function closeDayEconomy(state: GameState): GameState {
   );
   const dailyPayrollEur = computeDailyPayrollEur(state);
 
+  let dailyLoanInstallmentsEur = 0;
+  const remainingLoans: ActiveLoan[] = [];
+  const paidOffAmounts: number[] = [];
+
+  for (const loan of state.economy.activeLoans) {
+    if (loan.remainingBalanceEur <= 0 || loan.remainingInstallments <= 0) {
+      continue;
+    }
+    const isFinalInstallment = loan.remainingInstallments <= 1;
+    const dueEur = isFinalInstallment
+      ? roundTo(loan.remainingBalanceEur, 2)
+      : roundTo(Math.min(loan.dailyInstallmentEur, loan.remainingBalanceEur), 2);
+    const nextBalance = roundTo(Math.max(0, loan.remainingBalanceEur - dueEur), 2);
+    const nextInstallments = Math.max(0, loan.remainingInstallments - 1);
+
+    dailyLoanInstallmentsEur = roundTo(dailyLoanInstallmentsEur + dueEur, 2);
+
+    if (nextBalance <= 0.005 || nextInstallments === 0) {
+      paidOffAmounts.push(roundTo(loan.totalRepayEur, 2));
+    } else {
+      remainingLoans.push({
+        ...loan,
+        remainingBalanceEur: nextBalance,
+        remainingInstallments: nextInstallments,
+      });
+    }
+  }
+
   const apiRevenueEur = roundTo(acc.apiRevenueEur, 2);
   const contractsRevenueEur = roundTo(acc.contractsRevenueEur, 2);
   const hardwareSalesEur = roundTo(acc.hardwareSalesEur, 2);
@@ -128,12 +163,14 @@ export function closeDayEconomy(state: GameState): GameState {
   const rentCostEur = roundTo(acc.rentCostEur, 2);
   const salaryCostEur = roundTo(acc.salaryCostEur + dailyPayrollEur, 2);
   const researchCostEur = roundTo(acc.researchCostEur, 2);
+  const loanPaymentEur = roundTo(acc.loanPaymentEur + dailyLoanInstallmentsEur, 2);
   const capexEur = roundTo(acc.capexEur, 2);
   const kwhConsumed = roundTo(acc.kwhConsumed, 2);
   const avgPue = acc.pueSamples > 0 ? roundTo(acc.pueSum / acc.pueSamples, 3) : 1.0;
 
   const operatingRevenue = apiRevenueEur + contractsRevenueEur;
-  const operatingExpense = electricityCostEur + dailyAutoMaintenanceEur + dailyPayrollEur;
+  const operatingExpense =
+    electricityCostEur + dailyAutoMaintenanceEur + dailyPayrollEur + dailyLoanInstallmentsEur;
   const balanceEur = roundTo(
     state.economy.balanceEur + operatingRevenue - operatingExpense,
     2,
@@ -145,7 +182,8 @@ export function closeDayEconomy(state: GameState): GameState {
       maintenanceCostEur -
       rentCostEur -
       salaryCostEur -
-      researchCostEur,
+      researchCostEur -
+      loanPaymentEur,
     2,
   );
 
@@ -160,7 +198,7 @@ export function closeDayEconomy(state: GameState): GameState {
     rentCostEur,
     salaryCostEur,
     researchCostEur,
-    loanPaymentEur: 0,
+    loanPaymentEur,
     capexEur,
     netProfitEur,
     kwhConsumed,
@@ -180,6 +218,7 @@ export function closeDayEconomy(state: GameState): GameState {
     economy: {
       ...state.economy,
       balanceEur,
+      activeLoans: remainingLoans,
       dayAccumulator: emptyDayAccumulator(),
       lastDaySummary: record,
       financeHistory,
@@ -195,6 +234,15 @@ export function closeDayEconomy(state: GameState): GameState {
       liquidityCrisisActive: isCrisis,
     },
   };
+
+  for (const paidAmount of paidOffAmounts) {
+    nextState = pushNotification(nextState, {
+      severity: 'success',
+      type: 'economy',
+      code: 'notif.loanPaidOff',
+      params: { amount: paidAmount },
+    });
+  }
 
   if (isCrisis && !wasCrisis) {
     nextState = pushNotification(nextState, {
@@ -476,6 +524,101 @@ export function buyFacility(state: GameState, facilityId: FacilityId): ActionRes
     type: 'facility',
     code: 'notif.facilityUnlocked',
     params: { facility: facilityId },
+  });
+
+  return { state: nextState, ok: true };
+}
+
+export function takeLoan(state: GameState, offerId: string): ActionResult {
+  const offer = getLoanOfferById(offerId);
+  if (!offer) {
+    return { state, ok: false, errorCode: 'error.invalidLoanOffer' };
+  }
+
+  if (state.economy.activeLoans.length >= SIM_CONSTANTS.MAX_ACTIVE_LOANS) {
+    return {
+      state,
+      ok: false,
+      errorCode: 'error.loanLimitReached',
+      errorParams: { max: SIM_CONSTANTS.MAX_ACTIVE_LOANS },
+    };
+  }
+
+  if (!isLoanOfferEligible(state, offer)) {
+    return { state, ok: false, errorCode: 'error.loanNotEligible' };
+  }
+
+  const { totalRepayEur, dailyInstallmentEur } = computeLoanTerms(offer);
+  const newLoan: ActiveLoan = {
+    id: `loan_${state.nextIds.loan}`,
+    offerId: offer.id,
+    nameKey: offer.nameKey,
+    principalEur: offer.principalEur,
+    interestRate: offer.interestRate,
+    totalRepayEur,
+    remainingBalanceEur: totalRepayEur,
+    dailyInstallmentEur,
+    totalInstallments: offer.termDays,
+    remainingInstallments: offer.termDays,
+    takenAtDay: state.clock.day,
+  };
+
+  let nextState: GameState = {
+    ...state,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur + offer.principalEur, 2),
+      activeLoans: [...state.economy.activeLoans, newLoan],
+    },
+    nextIds: {
+      ...state.nextIds,
+      loan: state.nextIds.loan + 1,
+    },
+  };
+
+  nextState = pushNotification(nextState, {
+    severity: 'info',
+    type: 'economy',
+    code: 'notif.loanTaken',
+    params: {
+      principal: Math.round(offer.principalEur),
+      installment: roundTo(dailyInstallmentEur, 2),
+    },
+  });
+
+  return { state: nextState, ok: true };
+}
+
+export function repayLoanEarly(state: GameState, loanId: string): ActionResult {
+  const loan = state.economy.activeLoans.find((l) => l.id === loanId);
+  if (!loan) {
+    return { state, ok: false, errorCode: 'error.loanNotFound' };
+  }
+
+  const payoffEur = roundTo(loan.remainingBalanceEur, 2);
+  if (state.economy.balanceEur < payoffEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  let nextState: GameState = {
+    ...state,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - payoffEur, 2),
+      activeLoans: state.economy.activeLoans.filter((l) => l.id !== loanId),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        loanPaymentEur: roundTo(state.economy.dayAccumulator.loanPaymentEur + payoffEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + payoffEur, 2),
+    },
+  };
+
+  nextState = pushNotification(nextState, {
+    severity: 'success',
+    type: 'economy',
+    code: 'notif.loanPaidOff',
+    params: { amount: payoffEur },
   });
 
   return { state: nextState, ok: true };
