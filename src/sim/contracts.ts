@@ -1,4 +1,5 @@
 import type {
+  ActiveContract,
   AIModelProject,
   AIModelSize,
   AISpecialty,
@@ -6,6 +7,7 @@ import type {
   ActionResult,
   ClusterGroup,
   CompatibilityResult,
+  ContractHealthDiagnostic,
   FacilityId,
   FacilityTelemetry,
   GameAction,
@@ -16,7 +18,7 @@ import type {
   ServerBuildSpec,
 } from './types';
 
-export const SIM_SCHEMA_VERSION = 2;
+export const SIM_SCHEMA_VERSION = 3;
 
 export const SIM_CONSTANTS = {
   TICKS_PER_HOUR: 6,
@@ -44,8 +46,15 @@ export const SIM_CONSTANTS = {
   MAX_NOTIFICATIONS: 80,
   MAX_LOG_ENTRIES_PER_MODEL: 120,
   SOFTMAX_TEMPERATURE: 9,
-  SLA_PENALTY_THRESHOLD: 0.9,
+  SLA_PENALTY_THRESHOLD: 0.85,
   SLA_PENALTY_RATE: 0.25,
+  CONTRACT_GRACE_DAYS: 2,
+  DEFAULT_CONTRACT_MAX_STRIKES: 5,
+  WEAR_RATE_NORMAL_PER_TICK: 0.0018,
+  WEAR_RATE_MILD_HOT_PER_TICK: 0.0065,
+  WEAR_RATE_CRITICAL_HOT_PER_TICK: 0.022,
+  WEAR_IDLE_MULTIPLIER: 0.2,
+  MAX_ACTIVE_LOANS: 2,
   TRAINING_LOG_STEP_PCT: 2.5,
   STARTING_REPUTATION: 25,
   // Etapa 2 defaults
@@ -110,6 +119,14 @@ export interface GridEngine {
     itemId: string,
     rotation: GridRotation,
   ): ActionResult;
+  canMoveObject?(
+    state: GameState,
+    facilityId: FacilityId,
+    itemId: string,
+    gridX: number,
+    gridY: number,
+    rotation?: GridRotation,
+  ): GridPlacementCheck;
 }
 
 export interface ClusterEngine {
@@ -149,6 +166,7 @@ export interface TrainingEngine {
 export interface InferenceEngine {
   stepInference(state: GameState): GameState;
   settleDailyContracts(state: GameState): GameState;
+  evaluateContractHealth?(state: GameState, contract: ActiveContract): ContractHealthDiagnostic;
 }
 
 export interface EconomyEngine {

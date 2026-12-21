@@ -99,7 +99,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 10,
     reputationReward: 3,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_startup_code',
@@ -112,7 +112,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 12,
     reputationReward: 4,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_tutor_reason',
@@ -125,7 +125,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 10,
     reputationReward: 4,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_fintech_support',
@@ -138,7 +138,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 15,
     reputationReward: 6,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_devops_copilot',
@@ -151,7 +151,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 18,
     reputationReward: 7,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_bio_research',
@@ -164,7 +164,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 16,
     reputationReward: 8,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_telco_enterprise',
@@ -177,7 +177,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 20,
     reputationReward: 10,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_bank_quant',
@@ -190,7 +190,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 22,
     reputationReward: 12,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
   },
   {
     id: 'contract_eu_cloud_enterprise',
@@ -203,7 +203,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 25,
     reputationReward: 16,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
     requiresResearchId: 'data_curated_enterprise',
   },
   {
@@ -217,7 +217,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
     durationDays: 28,
     reputationReward: 20,
     penaltyRate: 0.25,
-    maxStrikes: 3,
+    maxStrikes: 5,
     requiresResearchId: 'data_curated_enterprise',
   },
 ] as const;
@@ -225,7 +225,7 @@ export const CONTRACT_TEMPLATES: readonly ContractTemplate[] = [
 export const ORGANIC_API_PARAMS = {
   baseDemandPerSharePct: 36,
   qualityDemandScale: 0.015,
-  slaPenaltyThreshold: 0.9,
+  slaPenaltyThreshold: 0.85,
   maxActiveContractsBase: 4,
   offerRefreshDays: 4,
   maxAvailableOffers: 4,

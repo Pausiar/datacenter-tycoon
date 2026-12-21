@@ -83,7 +83,7 @@ describe('InferenceEngine (dual-use split, organic API, SLA contracts)', () => {
     expect(econState.models[0].inferenceDemandUnits).toBeGreaterThan(standardDemand);
   });
 
-  it('validates specialty on contract acceptance, penalizes SLA breach, and cancels after 3 strikes', () => {
+  it('validates specialty on contract acceptance, penalizes SLA breach, and cancels after 5 strikes', () => {
     const { state: base, modelId } = setupPublishedModel();
 
     const codeOffer = base.availableOffers.find((o) => o.requiredSpecialty === 'coding')!;
@@ -101,7 +101,7 @@ describe('InferenceEngine (dual-use split, organic API, SLA contracts)', () => {
     expect(state.activeContracts).toHaveLength(1);
     const startRep = state.reputation;
 
-    // Leave server idle -> capacity = 0 -> slaRatio = 0 -> strike 1, 2, then cancel on strike 3
+    // Leave server idle -> capacity = 0 -> slaRatio = 0 -> strikes 1..4, then cancel on strike 5
     state = inferenceEngine.stepInference(state);
     expect(state.models[0].slaRatio).toBe(0);
 
@@ -111,6 +111,12 @@ describe('InferenceEngine (dual-use split, organic API, SLA contracts)', () => {
 
     state = inferenceEngine.settleDailyContracts(state);
     expect(state.activeContracts[0].strikes).toBe(2);
+
+    state = inferenceEngine.settleDailyContracts(state);
+    expect(state.activeContracts[0].strikes).toBe(3);
+
+    state = inferenceEngine.settleDailyContracts(state);
+    expect(state.activeContracts[0].strikes).toBe(4);
 
     state = inferenceEngine.settleDailyContracts(state);
     expect(state.activeContracts).toHaveLength(0);

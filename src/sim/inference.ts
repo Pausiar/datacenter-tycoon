@@ -309,6 +309,7 @@ export function acceptContract(
     daysRemaining: offer.durationDays,
     strikes: 0,
     maxStrikes: offer.maxStrikes,
+    graceDaysRemaining: SIM_CONSTANTS.CONTRACT_GRACE_DAYS,
     lastSlaRatio: model.slaRatio,
     lastPaidEur: 0,
     totalEarnedEur: 0,

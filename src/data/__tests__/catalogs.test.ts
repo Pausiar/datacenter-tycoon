@@ -11,6 +11,7 @@ import {
   HARDWARE_COMPONENTS,
   MODEL_SIZE_CONFIGS,
   PLACEABLE_OBJECTS,
+  LOAN_OFFERS,
   RESEARCH_NODES,
   RIVAL_DEFINITIONS,
   getComponentsBySlot,
@@ -62,11 +63,11 @@ describe('Etapa 2 catalogs integrity', () => {
     }
   });
 
-  it('defines 3 facilities (incl. office-c) and 10 placeable objects with valid keys', () => {
+  it('defines 3 facilities (incl. office-c) and 14 placeable objects with valid keys', () => {
     expect(FACILITY_DEFINITIONS).toHaveLength(3);
     expect(FACILITY_DEFINITIONS.map((f) => f.id)).toEqual(['garage', 'nave-b1', 'office-c']);
 
-    expect(PLACEABLE_OBJECTS).toHaveLength(10);
+    expect(PLACEABLE_OBJECTS).toHaveLength(14);
     for (const f of FACILITY_DEFINITIONS) {
       expect(hasTranslationKey(f.nameKey)).toBe(true);
       expect(hasTranslationKey(f.descriptionKey)).toBe(true);
@@ -80,6 +81,16 @@ describe('Etapa 2 catalogs integrity', () => {
       if (p.requiresResearchId) {
         expect(getResearchNodeById(p.requiresResearchId)).toBeDefined();
       }
+    }
+
+    expect(LOAN_OFFERS).toHaveLength(3);
+    expect(new Set(LOAN_OFFERS.map((l) => l.id)).size).toBe(3);
+    for (const loan of LOAN_OFFERS) {
+      expect(hasTranslationKey(loan.nameKey)).toBe(true);
+      expect(hasTranslationKey(loan.descriptionKey)).toBe(true);
+      expect(loan.principalEur).toBeGreaterThan(0);
+      expect(loan.interestRate).toBeGreaterThan(0);
+      expect(loan.termDays).toBeGreaterThan(0);
     }
   });
 

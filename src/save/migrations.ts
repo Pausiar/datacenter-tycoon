@@ -7,7 +7,7 @@ import {
 import type { GameState, RivalId, RngState, SaveEnvelope } from '@/sim/types';
 
 export const SCHEMA_VERSION = SIM_SCHEMA_VERSION;
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export type ValidationResult<T> =
   | { ok: true; value: T }
@@ -45,7 +45,76 @@ function patchFinanceRecordDefaults(rawRecord: unknown): unknown {
     ...rawRecord,
     salaryCostEur: isFiniteNumber(rawRecord.salaryCostEur) ? rawRecord.salaryCostEur : 0,
     researchCostEur: isFiniteNumber(rawRecord.researchCostEur) ? rawRecord.researchCostEur : 0,
+    loanPaymentEur: isFiniteNumber(rawRecord.loanPaymentEur) ? rawRecord.loanPaymentEur : 0,
   };
+}
+
+function getEffectiveItemFootprint(item: Record<string, unknown>): { w: number; h: number } {
+  const width = isFiniteNumber(item.width) ? item.width : 1;
+  const height = isFiniteNumber(item.height) ? item.height : 1;
+  const rot = item.rotation;
+  if (rot === 90 || rot === 270) {
+    return { w: height, h: width };
+  }
+  return { w: width, h: height };
+}
+
+function isRectFreeInFacility(
+  gridItems: unknown[],
+  blockedTiles: Array<{ x: number; y: number }>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): boolean {
+  for (const blocked of blockedTiles) {
+    if (x < blocked.x + 1 && x + w > blocked.x && y < blocked.y + 1 && y + h > blocked.y) {
+      return false;
+    }
+  }
+  for (const rawItem of gridItems) {
+    if (!isPlainObject(rawItem)) continue;
+    const ex = isFiniteNumber(rawItem.gridX) ? rawItem.gridX : 0;
+    const ey = isFiniteNumber(rawItem.gridY) ? rawItem.gridY : 0;
+    const fp = getEffectiveItemFootprint(rawItem);
+    if (x < ex + fp.w && x + w > ex && y < ey + fp.h && y + h > ey) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function unlockDecorItems(rawFacility: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(rawFacility.gridItems)) return rawFacility;
+  const nextGridItems = rawFacility.gridItems.map((rawItem) => {
+    if (!isPlainObject(rawItem)) return rawItem;
+    const objectType = rawItem.objectType;
+    if (objectType === 'founder_desk' || objectType === 'office_glass') {
+      return { ...rawItem, fixed: false };
+    }
+    if (objectType === 'garage_door' || objectType === 'electrical_panel') {
+      return { ...rawItem, fixed: true };
+    }
+    return rawItem;
+  });
+  return { ...rawFacility, gridItems: nextGridItems };
+}
+
+function getMaxItemNumber(rawFacilities: Record<string, unknown>): number {
+  let maxNum = 0;
+  for (const fac of Object.values(rawFacilities)) {
+    if (!isPlainObject(fac) || !Array.isArray(fac.gridItems)) continue;
+    for (const rawItem of fac.gridItems) {
+      if (!isPlainObject(rawItem) || typeof rawItem.id !== 'string') continue;
+      const match = /^item_(\d+)$/.exec(rawItem.id);
+      if (!match) continue;
+      const parsed = Number.parseInt(match[1], 10);
+      if (Number.isFinite(parsed) && parsed > maxNum) {
+        maxNum = parsed;
+      }
+    }
+  }
+  return maxNum;
 }
 
 function migrateV1ToV2(rawState: Record<string, unknown>): Record<string, unknown> {
@@ -178,8 +247,136 @@ function migrateV1ToV2(rawState: Record<string, unknown>): Record<string, unknow
   };
 }
 
+function migrateV2ToV3(rawState: Record<string, unknown>): Record<string, unknown> {
+  const clock = isPlainObject(rawState.clock) ? rawState.clock : {};
+  const day = isFiniteNumber(clock.day) ? Math.max(1, Math.floor(clock.day)) : 1;
+  const totalTicks = isFiniteNumber(clock.totalTicks) ? Math.max(0, Math.floor(clock.totalTicks)) : 0;
+
+  const rawEconomy = isPlainObject(rawState.economy) ? rawState.economy : {};
+  const rawAccumulator = isPlainObject(rawEconomy.dayAccumulator)
+    ? rawEconomy.dayAccumulator
+    : {};
+  const rawHistory = Array.isArray(rawEconomy.financeHistory) ? rawEconomy.financeHistory : [];
+
+  const rawNextIds = isPlainObject(rawState.nextIds) ? { ...rawState.nextIds } : {};
+  const rawFlags = isPlainObject(rawState.flags) ? rawState.flags : {};
+
+  const rawFacilities = isPlainObject(rawState.facilities) ? rawState.facilities : {};
+  const updatedFacilities: Record<string, unknown> = { ...rawFacilities };
+  for (const key of ['garage', 'nave-b1', 'office-c']) {
+    const fac = updatedFacilities[key];
+    if (isPlainObject(fac)) {
+      updatedFacilities[key] = unlockDecorItems(fac);
+    }
+  }
+
+  const maxExistingItemNum = getMaxItemNumber(updatedFacilities);
+  const rawNextGridItem = isFiniteNumber(rawNextIds.gridItem)
+    ? Math.floor(rawNextIds.gridItem)
+    : 1;
+  let nextItemId = Math.max(rawNextGridItem, maxExistingItemNum + 1);
+
+  if (isPlainObject(updatedFacilities.garage) && Array.isArray(updatedFacilities.garage.gridItems)) {
+    const garageItems = [...updatedFacilities.garage.gridItems];
+    const garageBlocked = [
+      { x: 3, y: 7 },
+      { x: 4, y: 7 },
+    ];
+
+    const hasSofaRug = garageItems.some(
+      (i) => isPlainObject(i) && i.objectType === 'sofa_rug',
+    );
+    if (!hasSofaRug && isRectFreeInFacility(garageItems, garageBlocked, 6, 4, 2, 1)) {
+      garageItems.push({
+        id: `item_${nextItemId}`,
+        facilityId: 'garage',
+        objectType: 'sofa_rug',
+        gridX: 6,
+        gridY: 4,
+        width: 2,
+        height: 1,
+        rotation: 0,
+        wallMounted: false,
+        fixed: false,
+      });
+      nextItemId += 1;
+    }
+
+    const hasBoxes = garageItems.some(
+      (i) => isPlainObject(i) && i.objectType === 'cardboard_boxes',
+    );
+    if (!hasBoxes && isRectFreeInFacility(garageItems, garageBlocked, 0, 5, 1, 1)) {
+      garageItems.push({
+        id: `item_${nextItemId}`,
+        facilityId: 'garage',
+        objectType: 'cardboard_boxes',
+        gridX: 0,
+        gridY: 5,
+        width: 1,
+        height: 1,
+        rotation: 0,
+        wallMounted: false,
+        fixed: false,
+      });
+      nextItemId += 1;
+    }
+
+    updatedFacilities.garage = {
+      ...updatedFacilities.garage,
+      gridItems: garageItems,
+    };
+  }
+
+  const rawContracts = Array.isArray(rawState.activeContracts) ? rawState.activeContracts : [];
+  const updatedContracts = rawContracts.map((contract) => {
+    if (!isPlainObject(contract)) return contract;
+    const rawMaxStrikes = isFiniteNumber(contract.maxStrikes)
+      ? contract.maxStrikes
+      : SIM_CONSTANTS.DEFAULT_CONTRACT_MAX_STRIKES;
+    return {
+      ...contract,
+      graceDaysRemaining: isFiniteNumber(contract.graceDaysRemaining)
+        ? Math.max(0, Math.floor(contract.graceDaysRemaining))
+        : 0,
+      maxStrikes: Math.max(SIM_CONSTANTS.DEFAULT_CONTRACT_MAX_STRIKES, rawMaxStrikes),
+    };
+  });
+
+  return {
+    ...rawState,
+    schemaVersion: 3,
+    facilities: updatedFacilities,
+    activeContracts: updatedContracts,
+    economy: {
+      ...rawEconomy,
+      activeLoans: Array.isArray(rawEconomy.activeLoans) ? rawEconomy.activeLoans : [],
+      dayAccumulator: {
+        ...rawAccumulator,
+        loanPaymentEur: isFiniteNumber(rawAccumulator.loanPaymentEur)
+          ? rawAccumulator.loanPaymentEur
+          : 0,
+      },
+      lastDaySummary: patchFinanceRecordDefaults(rawEconomy.lastDaySummary),
+      financeHistory: rawHistory.map(patchFinanceRecordDefaults),
+    },
+    nextIds: {
+      ...rawNextIds,
+      gridItem: nextItemId,
+      loan: isFiniteNumber(rawNextIds.loan) ? rawNextIds.loan : 1,
+    },
+    flags: {
+      ...rawFlags,
+      tutorialCompleted:
+        typeof rawFlags.tutorialCompleted === 'boolean'
+          ? rawFlags.tutorialCompleted
+          : day > 1 || totalTicks > 0,
+    },
+  };
+}
+
 const MIGRATIONS: Record<number, MigrationFn> = {
   1: migrateV1ToV2,
+  2: migrateV2ToV3,
 };
 
 export function validateGameState(value: unknown): ValidationResult<GameState> {
@@ -239,6 +436,10 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
 
   if (!isPlainObject(value.economy) || !isFiniteNumber(value.economy.balanceEur)) {
     return { ok: false, error: 'Invalid economy state' };
+  }
+
+  if (!Array.isArray(value.economy.activeLoans)) {
+    return { ok: false, error: 'Invalid economy.activeLoans array' };
   }
 
   if (!Array.isArray(value.servers) || !Array.isArray(value.templates) || !Array.isArray(value.racks)) {

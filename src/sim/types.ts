@@ -132,7 +132,12 @@ export interface ServerInstance {
   createdAtDay: number;
 }
 
-export type RackObjectType = 'workbench_rack' | 'rack_12u' | 'rack_24u' | 'rack_42u';
+export type RackObjectType =
+  | 'floor_stand'
+  | 'workbench_rack'
+  | 'rack_12u'
+  | 'rack_24u'
+  | 'rack_42u';
 
 export interface RackInstance {
   id: string;
@@ -163,6 +168,7 @@ export interface ClusterGroup {
 export type FacilityId = 'garage' | 'nave-b1' | 'office-c';
 
 export type PlaceableObjectType =
+  | 'floor_stand'
   | 'workbench_rack'
   | 'rack_12u'
   | 'rack_24u'
@@ -172,10 +178,15 @@ export type PlaceableObjectType =
   | 'chiller_compact'
   | 'liquid_cooling_unit'
   | 'ups_basic'
-  | 'ups_industrial';
+  | 'ups_industrial'
+  | 'founder_desk'
+  | 'sofa_rug'
+  | 'cardboard_boxes';
 
 export type DecorObjectType =
   | 'founder_desk'
+  | 'sofa_rug'
+  | 'cardboard_boxes'
   | 'electrical_panel'
   | 'garage_door'
   | 'office_glass';
@@ -188,7 +199,7 @@ export interface PlaceableObjectDef {
   id: PlaceableObjectType;
   nameKey: string;
   descriptionKey: string;
-  category: 'rack' | 'cooling' | 'power';
+  category: 'rack' | 'cooling' | 'power' | 'decor';
   priceEur: number;
   width: number;
   height: number;
@@ -405,9 +416,69 @@ export interface ActiveContract {
   daysRemaining: number;
   strikes: number;
   maxStrikes: number;
+  graceDaysRemaining: number;
   lastSlaRatio: number;
   lastPaidEur: number;
   totalEarnedEur: number;
+}
+
+export interface ContractHealthDiagnostic {
+  contractId: string;
+  modelExists: boolean;
+  modelName: string | null;
+  specialtyOk: boolean;
+  actualSpecialty: AISpecialty | null;
+  qualityOk: boolean;
+  actualQuality: number;
+  requiredQuality: number;
+  inferenceServersCount: number;
+  faultedInferenceServersCount: number;
+  hasInferenceServers: boolean;
+  capacityUnits: number;
+  organicDemandUnits: number;
+  contractDemandUnits: number;
+  totalDemandUnits: number;
+  liveSlaRatio: number;
+  slaThreshold: number;
+  slaOk: boolean;
+  throttledOrOverloaded: boolean;
+  ddosActive: boolean;
+  inGracePeriod: boolean;
+  graceDaysRemaining: number;
+  primaryFixHintCode:
+    | 'clients.hint.modelMissing'
+    | 'clients.hint.noInferenceServers'
+    | 'clients.hint.serversFaulted'
+    | 'clients.hint.ddosActive'
+    | 'clients.hint.thermalOrPowerThrottle'
+    | 'clients.hint.insufficientCapacity'
+    | 'clients.hint.allGood';
+}
+
+export interface LoanOfferDef {
+  id: string;
+  nameKey: string;
+  descriptionKey: string;
+  principalEur: number;
+  interestRate: number;
+  termDays: number;
+  minReputation?: number;
+  requiresFirstModel?: boolean;
+  requiresSecondFacility?: boolean;
+}
+
+export interface ActiveLoan {
+  id: string;
+  offerId: string;
+  nameKey: string;
+  principalEur: number;
+  interestRate: number;
+  totalRepayEur: number;
+  remainingBalanceEur: number;
+  dailyInstallmentEur: number;
+  totalInstallments: number;
+  remainingInstallments: number;
+  takenAtDay: number;
 }
 
 export interface DailyFinanceRecord {
@@ -421,6 +492,7 @@ export interface DailyFinanceRecord {
   rentCostEur: number;
   salaryCostEur: number;
   researchCostEur: number;
+  loanPaymentEur: number;
   capexEur: number;
   netProfitEur: number;
   kwhConsumed: number;
@@ -443,11 +515,13 @@ export interface EconomyState {
     rentCostEur: number;
     salaryCostEur: number;
     researchCostEur: number;
+    loanPaymentEur: number;
     capexEur: number;
     kwhConsumed: number;
     pueSum: number;
     pueSamples: number;
   };
+  activeLoans: ActiveLoan[];
   lastDaySummary: DailyFinanceRecord | null;
   financeHistory: DailyFinanceRecord[];
   lifetimeRevenueEur: number;
@@ -780,6 +854,7 @@ export interface NextIdCounters {
   candidate: number;
   event: number;
   buildOrder: number;
+  loan: number;
 }
 
 export interface GameFlags {
@@ -788,6 +863,7 @@ export interface GameFlags {
   firstModelPublished: boolean;
   secondFacilityUnlocked: boolean;
   thirdFacilityUnlocked: boolean;
+  tutorialCompleted: boolean;
 }
 
 export interface GameState {
@@ -839,6 +915,7 @@ export type GameAction =
       spec: ServerBuildSpec;
       rackId: string;
       facilityId: FacilityId;
+      autoPlaceOnFloor?: boolean;
       saveAsTemplate?: boolean;
       templateName?: string;
       buyMissingParts?: boolean;
@@ -848,8 +925,21 @@ export type GameAction =
       templateId: string;
       rackId: string;
       facilityId: FacilityId;
+      autoPlaceOnFloor?: boolean;
       name?: string;
       buyMissingParts?: boolean;
+    }
+  | {
+      type: 'MODIFY_SERVER_PARTS';
+      serverId: string;
+      nextSpec: ServerBuildSpec;
+      buyMissingParts?: boolean;
+    }
+  | {
+      type: 'STRIP_SERVER_PART';
+      serverId: string;
+      slot: ComponentSlot;
+      sellDirectly?: boolean;
     }
   | { type: 'SAVE_TEMPLATE'; name: string; spec: ServerBuildSpec }
   | { type: 'DELETE_TEMPLATE'; templateId: string }
@@ -872,6 +962,14 @@ export type GameAction =
     }
   | { type: 'REMOVE_OBJECT'; facilityId: FacilityId; itemId: string }
   | {
+      type: 'MOVE_OBJECT';
+      facilityId: FacilityId;
+      itemId: string;
+      gridX: number;
+      gridY: number;
+      rotation?: GridRotation;
+    }
+  | {
       type: 'ROTATE_OBJECT';
       facilityId: FacilityId;
       itemId: string;
@@ -891,7 +989,12 @@ export type GameAction =
     }
   | { type: 'PUBLISH_MODEL'; modelId: string; priceTier: ApiPriceTier }
   | { type: 'SET_MODEL_PRICE_TIER'; modelId: string; priceTier: ApiPriceTier }
+  | { type: 'DISCARD_MODEL'; modelId: string }
   | { type: 'ACCEPT_CONTRACT'; offerId: string; modelId: string }
+  | { type: 'REASSIGN_CONTRACT_MODEL'; contractId: string; modelId: string }
+  | { type: 'TAKE_LOAN'; offerId: string }
+  | { type: 'REPAY_LOAN_EARLY'; loanId: string }
+  | { type: 'SET_TUTORIAL_COMPLETED'; completed: boolean }
   | { type: 'SET_COMPANY_NAME'; name: string }
   | { type: 'SET_LOCALE'; locale: GameLocale }
   | { type: 'MARK_NOTIFICATION_READ'; notificationId: string }
@@ -902,6 +1005,7 @@ export type GameAction =
       serverId: string;
       targetFacilityId: FacilityId;
       targetRackId: string;
+      autoPlaceOnFloor?: boolean;
     }
   | { type: 'DISASSEMBLE_SERVER'; serverId: string }
   | {

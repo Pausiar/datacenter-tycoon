@@ -534,19 +534,19 @@ function buildRealisticV1Save() {
   };
 }
 
-describe('save/migrations v1 -> v2', () => {
-  it('migrates a realistic v1 MVP save to schemaVersion 2 cleanly without losing data', () => {
-    expect(SCHEMA_VERSION).toBe(2);
-    expect(APP_VERSION).toBe('0.2.0');
+describe('save/migrations v1 -> v2 -> v3', () => {
+  it('migrates a realistic v1 MVP save to schemaVersion 3 cleanly without losing data', () => {
+    expect(SCHEMA_VERSION).toBe(3);
+    expect(APP_VERSION).toBe('0.3.0');
 
     const v1Payload = buildRealisticV1Save();
     const res = importSaveJson(JSON.stringify(v1Payload));
     expect(res.ok).toBe(true);
     if (!res.ok) return;
 
-    expect(res.value.schemaVersion).toBe(2);
+    expect(res.value.schemaVersion).toBe(3);
     const s = res.value.state;
-    expect(s.schemaVersion).toBe(2);
+    expect(s.schemaVersion).toBe(3);
 
     // Core v1 data preserved
     expect(s.companyName).toBe('Iberia AI Garage');
@@ -568,7 +568,7 @@ describe('save/migrations v1 -> v2', () => {
     expect(s.flags.firstModelPublished).toBe(true);
     expect(s.flags.thirdFacilityUnlocked).toBe(false);
 
-    // Office C injected locked with non-colliding grid item IDs
+    // Office C injected locked with non-colliding grid item IDs, plus movable v0.3 decor props
     expect(s.facilities['office-c'].unlocked).toBe(false);
     const allGridIds = [
       ...s.facilities.garage.gridItems,
@@ -576,7 +576,19 @@ describe('save/migrations v1 -> v2', () => {
       ...s.facilities['office-c'].gridItems,
     ].map((i) => i.id);
     expect(new Set(allGridIds).size).toBe(allGridIds.length);
-    expect(s.nextIds.gridItem).toBe(10);
+    expect(s.nextIds.gridItem).toBe(12);
+
+    // v0.3 decor unlocking and garage props
+    const desk = s.facilities.garage.gridItems.find((i) => i.objectType === 'founder_desk');
+    expect(desk?.fixed).toBe(false);
+    const garageDoor = s.facilities.garage.gridItems.find((i) => i.objectType === 'garage_door');
+    expect(garageDoor?.fixed).toBe(true);
+    const panel = s.facilities.garage.gridItems.find((i) => i.objectType === 'electrical_panel');
+    expect(panel?.fixed).toBe(true);
+    expect(s.facilities.garage.gridItems.some((i) => i.objectType === 'sofa_rug')).toBe(true);
+    expect(s.facilities.garage.gridItems.some((i) => i.objectType === 'cardboard_boxes')).toBe(true);
+    expect(s.facilities['nave-b1'].gridItems.find((i) => i.objectType === 'office_glass')?.fixed).toBe(false);
+    expect(s.facilities['office-c'].gridItems.find((i) => i.objectType === 'office_glass')?.fixed).toBe(false);
 
     // Telemetry UPS defaults added to all facilities
     for (const fac of Object.values(s.facilities)) {
@@ -593,13 +605,22 @@ describe('save/migrations v1 -> v2', () => {
     const openAjo = s.rivals.find((r) => r.id === 'openajo');
     expect(openAjo?.color).toBe('#A855F7');
 
-    // Finance fields backfilled
+    // Finance fields backfilled (incl. v0.3 loanPaymentEur & activeLoans)
+    expect(s.economy.activeLoans).toEqual([]);
     expect(s.economy.dayAccumulator.salaryCostEur).toBe(0);
     expect(s.economy.dayAccumulator.researchCostEur).toBe(0);
+    expect(s.economy.dayAccumulator.loanPaymentEur).toBe(0);
     expect(s.economy.lastDaySummary?.salaryCostEur).toBe(0);
     expect(s.economy.lastDaySummary?.researchCostEur).toBe(0);
+    expect(s.economy.lastDaySummary?.loanPaymentEur).toBe(0);
     expect(s.economy.financeHistory[0].salaryCostEur).toBe(0);
     expect(s.economy.financeHistory[0].researchCostEur).toBe(0);
+    expect(s.economy.financeHistory[0].loanPaymentEur).toBe(0);
+
+    // v0.3 contract and tutorial flag defaults
+    expect(s.activeContracts[0].maxStrikes).toBe(5);
+    expect(s.activeContracts[0].graceDaysRemaining).toBe(0);
+    expect(s.flags.tutorialCompleted).toBe(true);
 
     // Etapa 2 subsystems initialized
     expect(s.employees).toEqual([]);
@@ -625,9 +646,60 @@ describe('save/migrations v1 -> v2', () => {
     expect(s.nextIds.candidate).toBe(s.candidatePool.length + 1);
     expect(s.nextIds.event).toBe(1);
     expect(s.nextIds.buildOrder).toBe(1);
+    expect(s.nextIds.loan).toBe(1);
   });
 
-  it('is idempotent when re-run on already-migrated v2 state', () => {
+  it('migrates a v2 save to v3 safely, preserving progressed tutorialCompleted=false only for fresh saves', () => {
+    const first = migrateSaveEnvelope(buildRealisticV1Save());
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    // Strip v3-only fields to simulate a realistic v2 live autosave
+    const v2Raw = structuredClone(first.value) as unknown as Record<string, unknown>;
+    v2Raw.schemaVersion = 2;
+    v2Raw.appVersion = '0.2.0';
+    const v2State = v2Raw.state as Record<string, unknown>;
+    v2State.schemaVersion = 2;
+    v2State.clock = { day: 1, tickInDay: 48, totalTicks: 0, minutesPerTick: 10 };
+    delete (v2State.economy as Record<string, unknown>).activeLoans;
+    delete ((v2State.economy as Record<string, unknown>).dayAccumulator as Record<string, unknown>).loanPaymentEur;
+    delete (v2State.nextIds as Record<string, unknown>).loan;
+    delete (v2State.flags as Record<string, unknown>).tutorialCompleted;
+    const v2Garage = (v2State.facilities as Record<string, Record<string, unknown>>).garage;
+    v2Garage.gridItems = (v2Garage.gridItems as Array<Record<string, unknown>>).filter(
+      (i) => i.objectType !== 'sofa_rug' && i.objectType !== 'cardboard_boxes',
+    );
+    (v2State.activeContracts as Array<Record<string, unknown>>)[0].maxStrikes = 3;
+    delete (v2State.activeContracts as Array<Record<string, unknown>>)[0].graceDaysRemaining;
+
+    const migrated = migrateSaveEnvelope(v2Raw);
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    const s = migrated.value.state;
+    expect(s.schemaVersion).toBe(3);
+    expect(s.economy.activeLoans).toEqual([]);
+    expect(s.economy.dayAccumulator.loanPaymentEur).toBe(0);
+    expect(s.nextIds.loan).toBe(1);
+    expect(s.flags.tutorialCompleted).toBe(false);
+    expect(s.activeContracts[0].maxStrikes).toBe(5);
+    expect(s.activeContracts[0].graceDaysRemaining).toBe(0);
+    expect(s.facilities.garage.gridItems.some((i) => i.objectType === 'sofa_rug')).toBe(true);
+    expect(s.facilities.garage.gridItems.some((i) => i.objectType === 'cardboard_boxes')).toBe(true);
+  });
+
+  it('rejects a v3 save missing economy.activeLoans', () => {
+    const first = migrateSaveEnvelope(buildRealisticV1Save());
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    const broken = structuredClone(first.value) as unknown as Record<string, unknown>;
+    delete ((broken.state as Record<string, unknown>).economy as Record<string, unknown>).activeLoans;
+    const res = migrateSaveEnvelope(broken);
+    expect(res.ok).toBe(false);
+  });
+
+  it('is idempotent when re-run on already-migrated v3 state', () => {
     const first = migrateSaveEnvelope(buildRealisticV1Save());
     expect(first.ok).toBe(true);
     if (!first.ok) return;

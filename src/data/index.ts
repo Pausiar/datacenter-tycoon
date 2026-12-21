@@ -6,4 +6,5 @@ export * from './rivals';
 export * from './staff';
 export * from './research';
 export * from './events';
+export * from './loans';
 export * from './initialState';

@@ -70,9 +70,12 @@ describe('GridEngine and ClusterEngine', () => {
     expect(moved.ok).toBe(true);
     expect(gridEngine.rotateObject(moved.state, 'garage', newItem.id, 90).errorCode).toBe('error.outOfBounds');
 
-    // Cannot delete fixed founder desk
+    // Electrical panel and garage door remain fixed; founder desk is now movable/removable
+    const panel = state.facilities.garage.gridItems.find((i) => i.objectType === 'electrical_panel')!;
+    expect(gridEngine.removeObject(state, 'garage', panel.id).errorCode).toBe('error.objectFixed');
     const desk = state.facilities.garage.gridItems.find((i) => i.objectType === 'founder_desk')!;
-    expect(gridEngine.removeObject(state, 'garage', desk.id).errorCode).toBe('error.objectFixed');
+    expect(desk.fixed).toBe(false);
+    expect(gridEngine.removeObject(state, 'garage', desk.id).ok).toBe(true);
 
     // Mount a server onto the new rack -> cannot remove rack while non-empty
     const asm = applyAction(state, {
