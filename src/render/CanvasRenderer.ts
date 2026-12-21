@@ -9,9 +9,13 @@ import type {
   ServerInstance,
 } from '@/sim/types';
 import {
+  getFacilityCharacters,
+  isItemInFrontOfPoint,
+  renderCharacter,
+} from './characters';
+import {
   renderHvacAnimations,
   renderRackServersAndLeds,
-  renderTechnicianCharacter,
   renderThermalParticles,
   renderWarningBadge,
 } from './effects';
@@ -249,22 +253,28 @@ export class CanvasRenderer implements IsoRenderer {
       facility.telemetry.powerOverloaded ||
       state.servers.some((s) => s.facilityId === facility.id && s.status !== 'ok');
 
-    // 9. Depth-sorted objects + animated technician
+    // 9. Depth-sorted objects + animated characters
     const sortedItems = [...facility.gridItems].sort(
       (a, b) => this.getItemDepth(a) - this.getItemDepth(b),
     );
-    const techDepth = this.estimateTechDepth(facility, timeMs);
-    let techRendered = false;
+    const characters = getFacilityCharacters(facility, hasAnyFacilityAlert, timeMs).sort(
+      (a, b) => a.posX + a.posY - (b.posX + b.posY),
+    );
+    const charInsertAt = characters.map((char) => {
+      const idx = sortedItems.findIndex((item) => isItemInFrontOfPoint(item, char.posX, char.posY));
+      return idx === -1 ? sortedItems.length : idx;
+    });
 
     const powerBadges: Array<{ x: number; y: number; text: string; color: string }> = [];
 
     for (let idx = 0; idx < sortedItems.length; idx++) {
-      const item = sortedItems[idx];
-      const depth = this.getItemDepth(item);
-      if (!techRendered && techDepth < depth) {
-        renderTechnicianCharacter(ctx, facility, hasAnyFacilityAlert, camera, timeMs);
-        techRendered = true;
+      for (let c = 0; c < characters.length; c++) {
+        if (charInsertAt[c] === idx) {
+          renderCharacter(ctx, characters[c], camera, timeMs);
+        }
       }
+
+      const item = sortedItems[idx];
 
       const isSelected = selectedItemId === item.id;
       const fp = getRotatedFootprint(item.width, item.height, item.rotation);
@@ -410,8 +420,10 @@ export class CanvasRenderer implements IsoRenderer {
       }
     }
 
-    if (!techRendered) {
-      renderTechnicianCharacter(ctx, facility, hasAnyFacilityAlert, camera, timeMs);
+    for (let c = 0; c < characters.length; c++) {
+      if (charInsertAt[c] === sortedItems.length) {
+        renderCharacter(ctx, characters[c], camera, timeMs);
+      }
     }
 
     // 10. Build placement ghost preview
@@ -483,28 +495,6 @@ export class CanvasRenderer implements IsoRenderer {
       default:
         return 20;
     }
-  }
-
-  private estimateTechDepth(facility: FacilityInstance, timeMs: number): number {
-    const desk = facility.gridItems.find((i) => i.objectType === 'founder_desk');
-    const rack = facility.gridItems.find(
-      (i) => i.objectType === 'workbench_rack' || i.objectType === 'rack_12u' || i.objectType === 'rack_24u',
-    );
-    const ax = desk ? desk.gridX + 0.9 : facility.id === 'garage' ? 5.5 : 8.6;
-    const ay = desk ? desk.gridY + 1.35 : facility.id === 'garage' ? 2.5 : 2.5;
-    const bx = rack ? rack.gridX + 0.9 : facility.id === 'garage' ? 2.0 : 4.5;
-    const by = rack ? rack.gridY + 1.35 : facility.id === 'garage' ? 2.6 : 4.2;
-
-    const cycleSec = (timeMs / 1000) % 16;
-    let t = 0;
-    if (cycleSec < 5) t = 0;
-    else if (cycleSec < 8) t = (cycleSec - 5) / 3;
-    else if (cycleSec < 13) t = 1;
-    else t = 1 - (cycleSec - 13) / 3;
-
-    const px = ax + (bx - ax) * t;
-    const py = ay + (by - ay) * t;
-    return px + py - 0.6;
   }
 
   private renderBackdrop(ctx: CanvasRenderingContext2D, isGarage: boolean): void {

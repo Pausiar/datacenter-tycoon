@@ -162,3 +162,14 @@ export {
   renderWarningBadge,
   renderTechnicianCharacter,
 } from './effects';
+export {
+  CHARACTER_METRICS,
+  getFacilityCharacters,
+  getCharacterSprite,
+  clearCharacterSpriteCache,
+  isItemInFrontOfPoint,
+  renderCharacter,
+  type CharacterRole,
+  type CharacterPose,
+  type CharacterRenderState,
+} from './characters';
