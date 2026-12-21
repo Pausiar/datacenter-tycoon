@@ -148,7 +148,7 @@ export function HardwarePanel() {
                     : server.status === 'throttled'
                       ? 'border-dc-energy/50 bg-dc-energy/15 text-dc-energy'
                       : 'border-dc-money/40 bg-dc-money/15 text-dc-money';
-                const serverU = server.stats.rackUnits || 0;
+                const serverU = server.stats.rackUnits > 0 ? server.stats.rackUnits : 2;
                 const moveOptions = game.racks
                   .filter(
                     (r) =>

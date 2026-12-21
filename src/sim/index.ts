@@ -11,4 +11,7 @@ export * from './training';
 export * from './inference';
 export * from './economy';
 export * from './rivals';
+export * from './staff';
+export * from './research';
+export * from './events';
 export * from './engine';

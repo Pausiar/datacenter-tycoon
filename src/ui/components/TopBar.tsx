@@ -27,7 +27,7 @@ import {
 } from '@/i18n';
 import { useGameStore } from '../store/GameStoreContext';
 import type { GameSpeed } from '../store/useGameStore';
-import { tr } from '../utils/i18nHelper';
+import { trNotif } from '../utils/i18nHelper';
 
 const SPEED_OPTIONS: Array<{ speed: GameSpeed; labelKey: string }> = [
   { speed: 0, labelKey: 'hud.speed.pause' },
@@ -356,7 +356,7 @@ export function TopBar() {
                           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs leading-snug text-dc-text">
-                              {tr(n.code, n.code, n.code, n.params, game.locale)}
+                              {trNotif(n.code, n.params, game.locale)}
                             </p>
                             <span className="mt-0.5 block font-mono text-[10px] text-dc-muted">
                               {t('common.day', { day: n.day })}

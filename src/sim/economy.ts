@@ -3,7 +3,10 @@ import { getDatasetById } from '@/data/datasets';
 import { getFacilityDefById } from '@/data/facilities';
 import { SIM_CONSTANTS } from './contracts';
 import type { EconomyEngine } from './contracts';
+import { getActiveEventModifiers } from './events';
 import { pushNotification, roundTo } from './notifications';
+import { getResearchModifiers, hasResearch } from './research';
+import { computeDailyPayrollEur, getDataScientistDatasetDiscount } from './staff';
 import type { ActionResult, DailyFinanceRecord, FacilityId, GameState } from './types';
 
 function emptyDayAccumulator() {
@@ -37,7 +40,13 @@ export function accumulateTickElectricity(state: GameState): GameState {
   }
 
   const kwh = totalPowerKw * (1 / SIM_CONSTANTS.TICKS_PER_HOUR);
-  const costEur = kwh * state.economy.electricityRateEurPerKwh;
+  const researchMods = getResearchModifiers(state);
+  const eventMods = getActiveEventModifiers(state);
+  const effectiveRate =
+    state.economy.electricityRateEurPerKwh *
+    researchMods.electricityRateMult *
+    eventMods.electricityRateMult;
+  const costEur = kwh * effectiveRate;
   const avgTickPue = unlockedCount > 0 ? pueSum / unlockedCount : 1.0;
 
   return {
@@ -108,6 +117,7 @@ export function closeDayEconomy(state: GameState): GameState {
     activeHardwareValueEur * state.economy.maintenanceDailyRate,
     2,
   );
+  const dailyPayrollEur = computeDailyPayrollEur(state);
 
   const apiRevenueEur = roundTo(acc.apiRevenueEur, 2);
   const contractsRevenueEur = roundTo(acc.contractsRevenueEur, 2);
@@ -115,14 +125,14 @@ export function closeDayEconomy(state: GameState): GameState {
   const electricityCostEur = roundTo(acc.electricityCostEur, 2);
   const maintenanceCostEur = roundTo(acc.maintenanceCostEur + dailyAutoMaintenanceEur, 2);
   const rentCostEur = roundTo(acc.rentCostEur, 2);
-  const salaryCostEur = roundTo(acc.salaryCostEur, 2);
+  const salaryCostEur = roundTo(acc.salaryCostEur + dailyPayrollEur, 2);
   const researchCostEur = roundTo(acc.researchCostEur, 2);
   const capexEur = roundTo(acc.capexEur, 2);
   const kwhConsumed = roundTo(acc.kwhConsumed, 2);
   const avgPue = acc.pueSamples > 0 ? roundTo(acc.pueSum / acc.pueSamples, 3) : 1.0;
 
   const operatingRevenue = apiRevenueEur + contractsRevenueEur;
-  const operatingExpense = electricityCostEur + dailyAutoMaintenanceEur;
+  const operatingExpense = electricityCostEur + dailyAutoMaintenanceEur + dailyPayrollEur;
   const balanceEur = roundTo(
     state.economy.balanceEur + operatingRevenue - operatingExpense,
     2,
@@ -207,7 +217,21 @@ export function buyComponent(
     return { state, ok: false, errorCode: 'error.invalidComponent' };
   }
 
-  const totalCost = roundTo(comp.priceEur * qty, 2);
+  if (comp.requiresResearchId && !hasResearch(state, comp.requiresResearchId)) {
+    return {
+      state,
+      ok: false,
+      errorCode: 'error.researchLocked',
+      errorParams: { nodeId: comp.requiresResearchId },
+    };
+  }
+
+  const eventMods = getActiveEventModifiers(state);
+  const researchMods = getResearchModifiers(state);
+  const slotMult = eventMods.componentPriceMultipliers[comp.slot] ?? 1;
+  const gpuMult = comp.slot === 'gpu' ? Math.max(slotMult, eventMods.gpuPriceMult) : slotMult;
+  const unitPrice = comp.priceEur * gpuMult * (1 - researchMods.bulkComponentDiscount);
+  const totalCost = roundTo(unitPrice * qty, 2);
   if (state.economy.balanceEur < totalCost) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
@@ -318,11 +342,22 @@ export function buyDataset(state: GameState, datasetId: string): ActionResult {
     return { state, ok: false, errorCode: 'error.invalidComponent' };
   }
 
+  if (dataset.requiresResearchId && !hasResearch(state, dataset.requiresResearchId)) {
+    return {
+      state,
+      ok: false,
+      errorCode: 'error.researchLocked',
+      errorParams: { nodeId: dataset.requiresResearchId },
+    };
+  }
+
   if (state.ownedDatasetIds.includes(datasetId)) {
     return { state, ok: false, errorCode: 'error.alreadyOwned' };
   }
 
-  if (state.economy.balanceEur < dataset.priceEur) {
+  const discount = getDataScientistDatasetDiscount(state);
+  const effectivePrice = roundTo(dataset.priceEur * (1 - discount), 2);
+  if (state.economy.balanceEur < effectivePrice) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
 
@@ -332,12 +367,12 @@ export function buyDataset(state: GameState, datasetId: string): ActionResult {
       ownedDatasetIds: [...state.ownedDatasetIds, datasetId],
       economy: {
         ...state.economy,
-        balanceEur: roundTo(state.economy.balanceEur - dataset.priceEur, 2),
+        balanceEur: roundTo(state.economy.balanceEur - effectivePrice, 2),
         dayAccumulator: {
           ...state.economy.dayAccumulator,
-          capexEur: roundTo(state.economy.dayAccumulator.capexEur + dataset.priceEur, 2),
+          capexEur: roundTo(state.economy.dayAccumulator.capexEur + effectivePrice, 2),
         },
-        lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + dataset.priceEur, 2),
+        lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + effectivePrice, 2),
       },
     },
     ok: true,
@@ -430,6 +465,7 @@ export function buyFacility(state: GameState, facilityId: FacilityId): ActionRes
     flags: {
       ...state.flags,
       secondFacilityUnlocked: facilityId === 'nave-b1' ? true : state.flags.secondFacilityUnlocked,
+      thirdFacilityUnlocked: facilityId === 'office-c' ? true : state.flags.thirdFacilityUnlocked,
     },
   };
 

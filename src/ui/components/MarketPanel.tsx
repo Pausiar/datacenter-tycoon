@@ -140,7 +140,8 @@ export function MarketPanel() {
               </thead>
               <tbody className="divide-y divide-dc-border/60 font-mono">
                 {leaderboard.map((row, idx) => {
-                  const delta = row.sharePct - row.prevSharePct;
+                  const rawDelta = row.sharePct - row.prevSharePct;
+                  const delta = Math.abs(rawDelta) < 0.05 ? 0 : rawDelta;
                   const isSelected = !row.isPlayer && selectedRival?.id === row.id;
                   return (
                     <tr

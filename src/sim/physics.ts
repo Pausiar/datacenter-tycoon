@@ -2,7 +2,10 @@ import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
 import { buildClusterGroups } from './cluster';
 import { SIM_CONSTANTS } from './contracts';
 import type { PhysicsEngine } from './contracts';
+import { getActiveEventModifiers } from './events';
 import { clamp, pushNotification, roundTo } from './notifications';
+import { getResearchModifiers } from './research';
+import { getFacilityWearReduction } from './staff';
 import type {
   ActionResult,
   FacilityId,
@@ -11,18 +14,23 @@ import type {
   PlaceableObjectType,
 } from './types';
 
-export function calculateThrottleAndWear(temperatureC: number): {
+export function calculateThrottleAndWear(
+  temperatureC: number,
+  thresholdBonusC: number = 0,
+): {
   throttleFactor: number;
   wearRatePerTick: number;
 } {
-  if (temperatureC <= SIM_CONSTANTS.THERMAL_THROTTLE_START_C) {
+  const startC = SIM_CONSTANTS.THERMAL_THROTTLE_START_C + thresholdBonusC;
+  const criticalC = SIM_CONSTANTS.THERMAL_THROTTLE_CRITICAL_C + thresholdBonusC;
+
+  if (temperatureC <= startC) {
     return { throttleFactor: 1.0, wearRatePerTick: 0.004 };
   }
 
-  if (temperatureC <= SIM_CONSTANTS.THERMAL_THROTTLE_CRITICAL_C) {
-    const span =
-      SIM_CONSTANTS.THERMAL_THROTTLE_CRITICAL_C - SIM_CONSTANTS.THERMAL_THROTTLE_START_C;
-    const progress = (temperatureC - SIM_CONSTANTS.THERMAL_THROTTLE_START_C) / span;
+  if (temperatureC <= criticalC) {
+    const span = criticalC - startC;
+    const progress = (temperatureC - startC) / span;
     return {
       throttleFactor: roundTo(1.0 - progress * 0.35, 4),
       wearRatePerTick: 0.015,
@@ -30,6 +38,30 @@ export function calculateThrottleAndWear(temperatureC: number): {
   }
 
   return { throttleFactor: 0.5, wearRatePerTick: 0.05 };
+}
+
+export function getFacilityUpsTotals(
+  state: GameState,
+  facilityId: FacilityId,
+): { upsBackupKw: number; upsAutonomyHours: number } {
+  const facility = state.facilities[facilityId];
+  let upsBackupKw = 0;
+  let upsEnergyKwh = 0;
+
+  for (const item of facility.gridItems) {
+    const def = getPlaceableById(item.objectType as PlaceableObjectType);
+    if (!def || def.category !== 'power') continue;
+    const capKw = def.upsCapacityKw ?? 0;
+    const hours = def.upsAutonomyHours ?? 0;
+    upsBackupKw += capKw;
+    upsEnergyKwh += capKw * hours;
+  }
+
+  const upsAutonomyHours = upsBackupKw > 0 ? roundTo(upsEnergyKwh / upsBackupKw, 2) : 0;
+  return {
+    upsBackupKw: roundTo(upsBackupKw, 3),
+    upsAutonomyHours,
+  };
 }
 
 export function getFacilityHvacTotals(
@@ -71,6 +103,9 @@ export function stepFacilityPhysics(
   const facility = state.facilities[facilityId];
   const facDef = getFacilityDefById(facilityId);
   const prevTelemetry = facility.telemetry;
+  const eventMods = getActiveEventModifiers(state);
+  const researchMods = getResearchModifiers(state);
+  const staffWearReduction = getFacilityWearReduction(state, facilityId);
 
   const groups = buildClusterGroups(state, facilityId);
 
@@ -87,34 +122,65 @@ export function stepFacilityPhysics(
       utilization = clamp(model?.inferenceUtilization ?? 0.25, 0.2, 1.0);
     }
 
+    const scaledIdleWatts = group.totalIdleWatts * researchMods.idlePowerMult;
     const groupWatts =
-      group.totalIdleWatts + utilization * (group.totalLoadWatts - group.totalIdleWatts);
+      scaledIdleWatts + utilization * (group.totalLoadWatts - group.totalIdleWatts);
     itPowerWatts += groupWatts;
   }
 
   const itPowerKw = roundTo(itPowerWatts / 1000, 4);
   const hvacTotals = getFacilityHvacTotals(state, facilityId);
+  const upsTotals = getFacilityUpsTotals(state, facilityId);
   const heatInputKw = itPowerKw;
-  const coolingCapacityKw = hvacTotals.totalCoolingKw;
+  const eventHvacMult = eventMods.hvacCapacityMultByFacility[facilityId] ?? 1;
+  const coolingCapacityKw = roundTo(
+    hvacTotals.totalCoolingKw * researchMods.hvacCapacityMult * eventHvacMult,
+    3,
+  );
 
   const hvacDutyCycle = clamp(heatInputKw / Math.max(0.1, coolingCapacityKw), 0.15, 1.0);
   const hvacPowerKw = roundTo(hvacTotals.installedPowerKw * hvacDutyCycle, 4);
   const overheadPowerKw = facDef.baseOverheadKw;
   const totalPowerKw = roundTo(itPowerKw + hvacPowerKw + overheadPowerKw, 4);
 
-  const pue =
+  const rawPue =
     itPowerKw > 0.05
-      ? roundTo(Math.max(1.1, totalPowerKw / itPowerKw), 3)
+      ? totalPowerKw / itPowerKw
       : facDef.basePue;
+  const pue = roundTo(Math.max(1.1, rawPue + researchMods.pueBonus), 3);
 
-  const powerOverloaded = totalPowerKw > facility.maxPowerKw;
-  const powerCapFactor = powerOverloaded
-    ? roundTo(facility.maxPowerKw / Math.max(0.01, totalPowerKw), 4)
-    : 1.0;
+  const powerOutageActive = Boolean(eventMods.powerOutageByFacility[facilityId]);
+  const eventPowerCapMult = eventMods.powerCapMultByFacility[facilityId] ?? 1;
+  const effectiveMaxPowerKw = facility.maxPowerKw * eventPowerCapMult;
+  const normalPowerCapFactor =
+    totalPowerKw > facility.maxPowerKw
+      ? roundTo(facility.maxPowerKw / Math.max(0.01, totalPowerKw), 4)
+      : 1.0;
 
+  let powerCapFactor = normalPowerCapFactor;
+  let powerOverloaded = totalPowerKw > facility.maxPowerKw;
+
+  if (powerOutageActive) {
+    if (upsTotals.upsBackupKw > 0 && upsTotals.upsAutonomyHours > 0) {
+      const upsCoverageRatio =
+        totalPowerKw > 0 ? Math.min(1, upsTotals.upsBackupKw / totalPowerKw) : 1;
+      powerCapFactor = roundTo(Math.min(normalPowerCapFactor, upsCoverageRatio), 4);
+      powerOverloaded = upsTotals.upsBackupKw < totalPowerKw || totalPowerKw > facility.maxPowerKw;
+    } else {
+      powerCapFactor = 0;
+      powerOverloaded = true;
+    }
+  } else if (eventPowerCapMult < 1) {
+    powerOverloaded = totalPowerKw > effectiveMaxPowerKw;
+    powerCapFactor = powerOverloaded
+      ? roundTo(effectiveMaxPowerKw / Math.max(0.01, totalPowerKw), 4)
+      : 1.0;
+  }
+
+  const effectiveAmbientTempC = facDef.ambientTempC + eventMods.heatwaveAmbientDeltaC;
   const excessHeatKw = Math.max(0, heatInputKw - 0.85 * coolingCapacityKw);
   const targetTemperatureC = roundTo(
-    facDef.ambientTempC +
+    effectiveAmbientTempC +
       3 * (heatInputKw / Math.max(1, coolingCapacityKw)) +
       excessHeatKw * 3.5,
     3,
@@ -127,7 +193,18 @@ export function stepFacilityPhysics(
     3,
   );
 
-  const { throttleFactor, wearRatePerTick } = calculateThrottleAndWear(temperatureC);
+  const baseThermal = calculateThrottleAndWear(
+    temperatureC,
+    researchMods.thermalThrottleThresholdBonusC,
+  );
+  const throttleFactor = roundTo(baseThermal.throttleFactor * eventMods.performanceMult, 4);
+  const wearRatePerTick = roundTo(
+    baseThermal.wearRatePerTick *
+      eventMods.wearRateMult *
+      researchMods.wearRateMult *
+      (1 - staffWearReduction),
+    5,
+  );
 
   const telemetry: FacilityTelemetry = {
     itPowerKw,
@@ -144,9 +221,9 @@ export function stepFacilityPhysics(
     powerCapFactor,
     powerOverloaded,
     wearRatePerTick,
-    upsBackupKw: prevTelemetry.upsBackupKw ?? 0,
-    upsAutonomyHours: prevTelemetry.upsAutonomyHours ?? 0,
-    powerOutageActive: prevTelemetry.powerOutageActive ?? false,
+    upsBackupKw: upsTotals.upsBackupKw,
+    upsAutonomyHours: upsTotals.upsAutonomyHours,
+    powerOutageActive,
   };
 
   const newlyFaultedNames: string[] = [];

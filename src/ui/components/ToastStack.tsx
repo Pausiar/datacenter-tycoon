@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useGameStore } from '../store/GameStoreContext';
-import { tr } from '../utils/i18nHelper';
+import { trNotif } from '../utils/i18nHelper';
 
 const TOAST_LIFETIME_MS = 5000;
 
@@ -62,7 +62,7 @@ export function ToastStack() {
           >
             {style.icon}
             <p className="min-w-0 flex-1 text-xs leading-snug">
-              {tr(toast.code, toast.code, toast.code, toast.params, locale)}
+              {trNotif(toast.code, toast.params, locale)}
             </p>
             <button
               type="button"

@@ -4,6 +4,8 @@ import { buildClusterGroups } from './cluster';
 import { PHASE_RANGES, SIM_CONSTANTS } from './contracts';
 import type { TrainingEngine } from './contracts';
 import { clamp, pushNotification, roundTo } from './notifications';
+import { buildSyntheticDatasetDef, getResearchModifiers, hasResearch, isSyntheticDatasetId } from './research';
+import { getAiTrainingSpeedBonus, getDataScientistQualityBonus, getResearcherQualityBonus } from './staff';
 import type {
   AIModelProject,
   AIModelSize,
@@ -91,7 +93,14 @@ export function validateTrainingAssignment(
   datasetId: string,
   serverIds: string[],
 ): { ok: boolean; errorCode?: string; totalVramGb: number; totalTflops: number } {
-  const dataset = getDatasetById(datasetId);
+  const sizeCfg = getModelSizeConfig(size);
+  if (sizeCfg.requiresResearchId && !hasResearch(state, sizeCfg.requiresResearchId)) {
+    return { ok: false, errorCode: 'error.researchLocked', totalVramGb: 0, totalTflops: 0 };
+  }
+
+  const dataset =
+    getDatasetById(datasetId) ??
+    (isSyntheticDatasetId(datasetId) ? buildSyntheticDatasetDef(datasetId) : undefined);
   if (!dataset || !state.ownedDatasetIds.includes(datasetId)) {
     return { ok: false, errorCode: 'error.datasetNotOwned', totalVramGb: 0, totalTflops: 0 };
   }
@@ -112,8 +121,9 @@ export function validateTrainingAssignment(
     totalTflops += server.stats.computeTflops;
   }
 
-  const sizeCfg = getModelSizeConfig(size);
-  if (totalVramGb < sizeCfg.minVramGb) {
+  const researchMods = getResearchModifiers(state);
+  const effectiveMinVram = Math.ceil(sizeCfg.minVramGb * researchMods.trainingVramMult);
+  if (totalVramGb < effectiveMinVram) {
     return {
       ok: false,
       errorCode: 'error.insufficientVram',
@@ -137,21 +147,22 @@ export function startTraining(
   datasetId: string,
   serverIds: string[],
 ): ActionResult {
+  const sizeCfg = getModelSizeConfig(size);
+  const researchMods = getResearchModifiers(state);
   const validation = validateTrainingAssignment(state, size, datasetId, serverIds);
   if (!validation.ok) {
-    const sizeCfg = getModelSizeConfig(size);
+    const effectiveMinVram = Math.ceil(sizeCfg.minVramGb * researchMods.trainingVramMult);
     return {
       state,
       ok: false,
       errorCode: validation.errorCode ?? 'error.noServersAssigned',
       errorParams:
         validation.errorCode === 'error.insufficientVram'
-          ? { required: sizeCfg.minVramGb, actual: validation.totalVramGb }
+          ? { required: effectiveMinVram, actual: validation.totalVramGb }
           : undefined,
     };
   }
 
-  const sizeCfg = getModelSizeConfig(size);
   if (state.economy.balanceEur < sizeCfg.setupCostEur) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
@@ -163,7 +174,30 @@ export function startTraining(
   );
   const assignedSet = new Set(assignedIds);
 
-  const estimatedQuality = estimateModelQuality(size, specialty, datasetId);
+  const dataset =
+    getDatasetById(datasetId) ??
+    (isSyntheticDatasetId(datasetId) ? buildSyntheticDatasetDef(datasetId) : undefined);
+
+  const baseQuality = estimateModelQuality(size, specialty, datasetId);
+  const staffQualityBonus =
+    getResearcherQualityBonus(state) + getDataScientistQualityBonus(state) * 100;
+  const totalBonus = Math.round(
+    researchMods.modelBaseQualityBonus +
+      staffQualityBonus * 0.25 +
+      (researchMods.datasetQualityMult > 1
+        ? (researchMods.datasetQualityMult - 1) * 40
+        : 0),
+  );
+  const estimatedQuality: QualityBreakdown =
+    totalBonus > 0
+      ? {
+          overall: Math.round(clamp(baseQuality.overall + totalBonus, 25, 96)),
+          reasoning: Math.round(clamp(baseQuality.reasoning + totalBonus, 20, 98)),
+          coding: Math.round(clamp(baseQuality.coding + totalBonus, 20, 98)),
+          knowledge: Math.round(clamp(baseQuality.knowledge + totalBonus, 20, 98)),
+          efficiency: Math.round(clamp(baseQuality.efficiency + Math.round(totalBonus * 0.5), 20, 98)),
+        }
+      : baseQuality;
   const standardTier = getApiPricingTier('standard');
 
   const initialLog: TrainingLogEntry = {
@@ -176,6 +210,7 @@ export function startTraining(
       name: trimmedName,
       size,
       dataset: datasetId,
+      ...(dataset?.nameKey ? { datasetKey: dataset.nameKey } : {}),
     },
   };
 
@@ -246,20 +281,26 @@ export function startTraining(
 
 function getWorkPerTickForModel(state: GameState, modelId: string): number {
   const groups = buildClusterGroups(state);
+  const researchMods = getResearchModifiers(state);
+  const aiStaffBonus = getAiTrainingSpeedBonus(state, modelId);
   let workPerTick = 0;
+  let activeServers = 0;
 
   for (const group of groups) {
     if (group.workload !== 'training' || group.assignedProjectId !== modelId) continue;
     if (group.activeCount <= 0) continue;
 
+    activeServers += group.activeCount;
     const telemetry = state.facilities[group.facilityId].telemetry;
-    const ioFactor = clamp(0.85 + 0.05 * group.avgStorageReadGbps, 0.75, 1.1);
+    const effectiveReadGbps = group.avgStorageReadGbps * researchMods.ioSpeedMult;
+    const ioFactor = clamp(0.85 + 0.05 * effectiveReadGbps, 0.75, 1.15);
     const effectiveTflops =
       group.totalComputeTflops * telemetry.throttleFactor * telemetry.powerCapFactor;
     workPerTick += effectiveTflops * (1 / SIM_CONSTANTS.TICKS_PER_HOUR) * ioFactor;
   }
 
-  return workPerTick;
+  const multiServerMult = activeServers > 1 ? researchMods.multiServerTrainingSpeedMult : 1;
+  return workPerTick * researchMods.trainingSpeedMult * multiServerMult * (1 + aiStaffBonus);
 }
 
 export function getActiveTrainingEtaTicks(state: GameState, model: AIModelProject): number | null {

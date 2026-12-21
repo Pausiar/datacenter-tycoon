@@ -7,8 +7,11 @@ import {
 import { buildClusterGroups } from './cluster';
 import { SIM_CONSTANTS } from './contracts';
 import type { InferenceEngine } from './contracts';
+import { getActiveEventModifiers } from './events';
 import { clamp, pushNotification, roundTo } from './notifications';
+import { getResearchModifiers, hasResearch, isContractTierUnlockedByResearch } from './research';
 import { pickOne } from './rng';
+import { getAiInferenceEfficiencyBonus, getSalesOfferPayoutBonus } from './staff';
 import type {
   ActionResult,
   ActiveContract,
@@ -115,6 +118,8 @@ export function stepInference(state: GameState): GameState {
   }
 
   const groups = buildClusterGroups(state);
+  const eventMods = getActiveEventModifiers(state);
+  const researchMods = getResearchModifiers(state);
   const publishedCount = publishedModels.length;
   const shareWeightDivisor = Math.sqrt(publishedCount);
   let tickApiRevenueTotal = 0;
@@ -124,6 +129,7 @@ export function stepInference(state: GameState): GameState {
 
     const sizeCfg = getModelSizeConfig(model.size);
     const tierCfg = getApiPricingTier(model.priceTier);
+    const aiEffMult = 1 + getAiInferenceEfficiencyBonus(state, model.id);
 
     let capacityUnits = 0;
     for (const group of groups) {
@@ -134,7 +140,9 @@ export function stepInference(state: GameState): GameState {
         group.totalComputeTflops *
         telemetry.throttleFactor *
         telemetry.powerCapFactor *
-        sizeCfg.inferenceEfficiency;
+        sizeCfg.inferenceEfficiency *
+        researchMods.inferenceEfficiencyMult *
+        aiEffMult;
     }
 
     const qualityOverall = model.finalQuality?.overall ?? model.estimatedQuality.overall;
@@ -142,6 +150,7 @@ export function stepInference(state: GameState): GameState {
     const organicDemandUnits =
       ((effectiveShare * ORGANIC_API_PARAMS.baseDemandPerSharePct) / shareWeightDivisor) *
       tierCfg.demandMultiplier *
+      eventMods.apiDemandMult *
       (0.6 + qualityOverall * ORGANIC_API_PARAMS.qualityDemandScale);
 
     const contractDemandUnits = state.activeContracts
@@ -149,13 +158,15 @@ export function stepInference(state: GameState): GameState {
       .reduce((acc, c) => acc + c.demandUnits, 0);
 
     const totalDemandUnits = organicDemandUnits + contractDemandUnits;
-    const slaRatio =
+    const rawSlaRatio =
       totalDemandUnits > 0 ? Math.min(1, capacityUnits / totalDemandUnits) : 1;
+    const slaRatio = Math.max(0, rawSlaRatio * (1 - eventMods.ddosSlaPenalty));
     const inferenceUtilization =
       capacityUnits > 0 ? clamp(totalDemandUnits / capacityUnits, 0.2, 1.0) : 0.2;
 
     const servedOrganicUnits = organicDemandUnits * slaRatio;
-    const organicDailyRevenueEur = servedOrganicUnits * tierCfg.revenuePerUnitDailyEur;
+    const organicDailyRevenueEur =
+      servedOrganicUnits * tierCfg.revenuePerUnitDailyEur * eventMods.revenueMult;
     tickApiRevenueTotal += organicDailyRevenueEur / SIM_CONSTANTS.TICKS_PER_DAY;
 
     return {
@@ -202,11 +213,14 @@ export function refreshContractOffers(state: GameState): GameState {
   const allowTier3 = bestQuality >= 72 || state.flags.secondFacilityUnlocked;
 
   const eligibleTemplates = CONTRACT_TEMPLATES.filter((tpl) => {
+    if (tpl.requiresResearchId && !hasResearch(state, tpl.requiresResearchId)) return false;
+    if (!isContractTierUnlockedByResearch(state, tpl.tier)) return false;
     if (tpl.tier === 1) return true;
     if (tpl.tier === 2) return allowTier2;
     return allowTier3;
   });
 
+  const salesPayoutBonus = getSalesOfferPayoutBonus(state);
   let rng = state.rng;
   let nextOfferId = state.nextIds.offer;
   const nextOffers: ContractOffer[] = [...activeOffers];
@@ -222,6 +236,7 @@ export function refreshContractOffers(state: GameState): GameState {
 
     nextOffers.push({
       ...picked.value,
+      dailyPayoutEur: Math.round(picked.value.dailyPayoutEur * (1 + salesPayoutBonus)),
       offerId: `offer_${nextOfferId}`,
       expiresAtDay: day + ORGANIC_API_PARAMS.offerRefreshDays * 2,
     });
@@ -246,7 +261,9 @@ export function acceptContract(
   modelId: string,
 ): ActionResult {
   const maxActive =
-    ORGANIC_API_PARAMS.maxActiveContractsBase + (state.flags.secondFacilityUnlocked ? 2 : 0);
+    ORGANIC_API_PARAMS.maxActiveContractsBase +
+    (state.flags.secondFacilityUnlocked ? 2 : 0) +
+    (state.flags.thirdFacilityUnlocked ? 2 : 0);
   if (state.activeContracts.length >= maxActive) {
     return { state, ok: false, errorCode: 'error.contractIncompatible' };
   }
@@ -254,6 +271,15 @@ export function acceptContract(
   const offer = state.availableOffers.find((o) => o.offerId === offerId);
   if (!offer) {
     return { state, ok: false, errorCode: 'error.contractIncompatible' };
+  }
+
+  if (offer.requiresResearchId && !hasResearch(state, offer.requiresResearchId)) {
+    return {
+      state,
+      ok: false,
+      errorCode: 'error.researchLocked',
+      errorParams: { nodeId: offer.requiresResearchId },
+    };
   }
 
   const model = state.models.find((m) => m.id === modelId);

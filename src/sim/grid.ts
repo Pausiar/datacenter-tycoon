@@ -2,6 +2,7 @@ import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
 import { getRackUsedUnits, getServerRackUnits } from './cluster';
 import type { GridEngine, GridPlacementCheck } from './contracts';
 import { roundTo } from './notifications';
+import { hasResearch } from './research';
 import type {
   ActionResult,
   FacilityId,
@@ -122,6 +123,10 @@ export function canPlaceObject(
     return { ok: false, reasonCode: 'error.objectNotAllowed' };
   }
 
+  if (def.requiresResearchId && !hasResearch(state, def.requiresResearchId)) {
+    return { ok: false, reasonCode: 'error.researchLocked' };
+  }
+
   return checkTileFootprint(
     state,
     facilityId,
@@ -164,7 +169,9 @@ export function placeObject(
         ? 'Banco'
         : objectType === 'rack_12u'
           ? 'Rack 12U'
-          : 'Rack 24U';
+          : objectType === 'rack_42u'
+            ? 'Rack 42U'
+            : 'Rack 24U';
     const newRack: RackInstance = {
       id: rackId,
       facilityId,
