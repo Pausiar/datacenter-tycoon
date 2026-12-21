@@ -151,19 +151,28 @@ export {
 export {
   SpriteCache,
   sharedSpriteCache,
+  getPlaceableSpriteDimensions,
   type CachedSprite,
   type FloorTileKey,
   type PropSpriteKey,
+  type SpriteDimensions,
 } from './sprites';
 export {
   renderRackServersAndLeds,
   renderHvacAnimations,
+  renderPlaceableAnimations,
   renderThermalParticles,
   renderWarningBadge,
   renderTechnicianCharacter,
+  renderEventEffects,
+  getFacilityEventVisuals,
+  type EventVisualSummary,
 } from './effects';
 export {
   CHARACTER_METRICS,
+  ALL_EMPLOYEE_CHARACTER_ROLES,
+  MAX_VISIBLE_STAFF_BY_THEME,
+  getCharacterRolePalette,
   getFacilityCharacters,
   getCharacterSprite,
   clearCharacterSpriteCache,

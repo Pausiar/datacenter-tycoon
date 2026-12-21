@@ -14,7 +14,9 @@ import {
   renderCharacter,
 } from './characters';
 import {
+  renderEventEffects,
   renderHvacAnimations,
+  renderPlaceableAnimations,
   renderRackServersAndLeds,
   renderThermalParticles,
   renderWarningBadge,
@@ -50,6 +52,7 @@ export interface ExtendedRenderFrameOptions extends RenderFrameOptions {
 
 const WALL_HEIGHT_GARAGE = 88;
 const WALL_HEIGHT_INDUSTRIAL = 96;
+const WALL_HEIGHT_CORPORATE = 102;
 
 function tracePoly(ctx: CanvasRenderingContext2D, pts: ScreenPoint[]): void {
   ctx.beginPath();
@@ -191,7 +194,14 @@ export class CanvasRenderer implements IsoRenderer {
 
     const facility = state.facilities[state.activeFacilityId];
     const def = getFacilityDefById(state.activeFacilityId);
-    const isGarage = def.theme === 'garage';
+    const theme = def.theme;
+    const isGarage = theme === 'garage';
+    const isCorp = theme === 'corporate';
+    const wallHeight = isGarage
+      ? WALL_HEIGHT_GARAGE
+      : isCorp
+        ? WALL_HEIGHT_CORPORATE
+        : WALL_HEIGHT_INDUSTRIAL;
     const powerMode = Boolean(showPowerOverlay) || (overlayMode as string) === 'power';
     const thermalMode = overlayMode === 'thermal';
     const buildMode = overlayMode === 'build';
@@ -201,7 +211,7 @@ export class CanvasRenderer implements IsoRenderer {
     ctx.imageSmoothingEnabled = false;
 
     // 1. Backdrop vignette & subtle blueprint dot grid
-    this.renderBackdrop(ctx, isGarage);
+    this.renderBackdrop(ctx, theme);
 
     // 2. Back walls (behind floor objects)
     this.renderBackWalls(ctx, def, facility, camera, timeMs);
@@ -248,18 +258,38 @@ export class CanvasRenderer implements IsoRenderer {
       serversByRack.set(s.rackId, list);
     }
 
+    const occupiedFloorTiles = new Set<string>();
+    for (const item of facility.gridItems) {
+      if (item.wallMounted) continue;
+      const itemFp = getRotatedFootprint(item.width, item.height, item.rotation);
+      for (let dx = 0; dx < itemFp.w; dx++) {
+        for (let dy = 0; dy < itemFp.h; dy++) {
+          occupiedFloorTiles.add(`${item.gridX + dx},${item.gridY + dy}`);
+        }
+      }
+    }
+
+    // Cozy garage storytelling corner props (hidden when buildMode or player occupies those tiles)
+    if (isGarage && !buildMode) {
+      this.renderGarageCornerProps(ctx, occupiedFloorTiles, camera);
+    }
+
     const hasAnyFacilityAlert =
       facility.telemetry.temperatureC > 28 ||
       facility.telemetry.powerOverloaded ||
+      facility.telemetry.powerOutageActive ||
       state.servers.some((s) => s.facilityId === facility.id && s.status !== 'ok');
 
-    // 9. Depth-sorted objects + animated characters
+    // 9. Depth-sorted objects + animated characters from state.employees
     const sortedItems = [...facility.gridItems].sort(
       (a, b) => this.getItemDepth(a) - this.getItemDepth(b),
     );
-    const characters = getFacilityCharacters(facility, hasAnyFacilityAlert, timeMs).sort(
-      (a, b) => a.posX + a.posY - (b.posX + b.posY),
-    );
+    const characters = getFacilityCharacters(
+      facility,
+      hasAnyFacilityAlert,
+      timeMs,
+      state.employees,
+    ).sort((a, b) => a.posX + a.posY - (b.posX + b.posY));
     const charInsertAt = characters.map((char) => {
       const idx = sortedItems.findIndex((item) => isItemInFrontOfPoint(item, char.posX, char.posY));
       return idx === -1 ? sortedItems.length : idx;
@@ -308,7 +338,13 @@ export class CanvasRenderer implements IsoRenderer {
       }
 
       const anchor = tileTopToScreen(item.gridX, item.gridY, camera);
-      const sprite = sharedSpriteCache.getObjectSprite(item.objectType, item.rotation);
+      const sprite = sharedSpriteCache.getObjectSprite(
+        item.objectType,
+        item.rotation,
+        item.width,
+        item.height,
+        isCorp,
+      );
       if (sprite) {
         const dx = snapPixel(anchor.x - sprite.anchorX * camera.zoom);
         const dy = snapPixel(anchor.y - sprite.anchorY * camera.zoom);
@@ -348,11 +384,34 @@ export class CanvasRenderer implements IsoRenderer {
         );
       }
 
+      // Live LEDs, gauges & coolant flow on UPS / Liquid Cooling Unit
+      if (
+        item.objectType === 'ups_basic' ||
+        item.objectType === 'ups_industrial' ||
+        item.objectType === 'liquid_cooling_unit'
+      ) {
+        renderPlaceableAnimations(
+          ctx,
+          item,
+          anchor.x,
+          anchor.y,
+          camera.zoom,
+          timeMs,
+          facility,
+        );
+      }
+
       // Subtle heat shimmer particles and warning badges
       const roomTemp = facility.telemetry.temperatureC;
       if (rack && rackServers.length > 0) {
         const heightOffset =
-          item.objectType === 'rack_24u' ? 70 : item.objectType === 'rack_12u' ? 48 : 42;
+          item.objectType === 'rack_42u'
+            ? 92
+            : item.objectType === 'rack_24u'
+              ? 70
+              : item.objectType === 'rack_12u'
+                ? 48
+                : 42;
         if (hasFault) {
           renderThermalParticles(ctx, anchor.x, anchor.y, camera.zoom, timeMs, heightOffset, 'fault', idx);
           const badgePt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
@@ -398,14 +457,15 @@ export class CanvasRenderer implements IsoRenderer {
           const labelPt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
           powerBadges.push({
             x: labelPt.x,
-            y: labelPt.y - 54 * camera.zoom,
+            y: labelPt.y - (item.objectType === 'rack_42u' ? 76 : 54) * camera.zoom,
             text: watts >= 1000 ? `${(watts / 1000).toFixed(1)} kW` : `${Math.round(watts)} W`,
             color: facility.telemetry.powerOverloaded ? PALETTE.danger : PALETTE.energy,
           });
         } else if (
           item.objectType === 'wall_extractor' ||
           item.objectType === 'split_ac' ||
-          item.objectType === 'chiller_compact'
+          item.objectType === 'chiller_compact' ||
+          item.objectType === 'liquid_cooling_unit'
         ) {
           const pDef = getPlaceableById(item.objectType);
           const kw = (pDef?.powerDrawKw ?? 0) * facility.telemetry.hvacDutyCycle;
@@ -415,6 +475,15 @@ export class CanvasRenderer implements IsoRenderer {
             y: labelPt.y - 68 * camera.zoom,
             text: `${kw.toFixed(2)} kW`,
             color: PALETTE.pipeCold,
+          });
+        } else if (item.objectType === 'ups_basic' || item.objectType === 'ups_industrial') {
+          const pDef = getPlaceableById(item.objectType);
+          const labelPt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
+          powerBadges.push({
+            x: labelPt.x,
+            y: labelPt.y - 54 * camera.zoom,
+            text: `UPS ${pDef?.upsCapacityKw ?? 0} kW`,
+            color: SHADES.upsCyan,
           });
         }
       }
@@ -441,7 +510,7 @@ export class CanvasRenderer implements IsoRenderer {
       this.drawPillLabel(
         ctx,
         bannerPt.x,
-        bannerPt.y - (isGarage ? WALL_HEIGHT_GARAGE : WALL_HEIGHT_INDUSTRIAL) * camera.zoom - 18,
+        bannerPt.y - wallHeight * camera.zoom - 18,
         `PWR ${loadText}`,
         facility.telemetry.powerOverloaded ? PALETTE.danger : PALETTE.energy,
       );
@@ -454,14 +523,25 @@ export class CanvasRenderer implements IsoRenderer {
       this.drawPillLabel(
         ctx,
         bannerPt.x,
-        bannerPt.y - (isGarage ? WALL_HEIGHT_GARAGE : WALL_HEIGHT_INDUSTRIAL) * camera.zoom - 18,
+        bannerPt.y - wallHeight * camera.zoom - 18,
         `${tempC.toFixed(1)} °C · PUE ${facility.telemetry.pue.toFixed(2)}`,
         tempColor,
       );
     }
 
     // 12. Subtle ambient lighting wash across room edges
-    this.renderAmbientLighting(ctx, def, camera, isGarage, timeMs);
+    this.renderAmbientLighting(ctx, def, camera, theme, timeMs);
+
+    // 13. Subtle dynamic event visual effects (power outage / heatwave / cyber attack)
+    renderEventEffects(
+      ctx,
+      state.events?.activeEvents,
+      facility,
+      this.width,
+      this.height,
+      camera,
+      timeMs,
+    );
 
     ctx.restore();
   }
@@ -476,14 +556,20 @@ export class CanvasRenderer implements IsoRenderer {
 
   private getItemPickHeight(objectType: GridItem['objectType']): number {
     switch (objectType) {
+      case 'rack_42u':
+        return 92;
       case 'rack_24u':
         return 70;
       case 'office_glass':
-        return 62;
+        return 64;
+      case 'liquid_cooling_unit':
+        return 64;
       case 'electrical_panel':
       case 'split_ac':
       case 'wall_extractor':
         return 66;
+      case 'ups_industrial':
+        return 58;
       case 'rack_12u':
       case 'chiller_compact':
         return 48;
@@ -491,13 +577,18 @@ export class CanvasRenderer implements IsoRenderer {
         return 44;
       case 'workbench_rack':
         return 40;
+      case 'ups_basic':
+        return 38;
       case 'garage_door':
       default:
-        return 20;
+        return 24;
     }
   }
 
-  private renderBackdrop(ctx: CanvasRenderingContext2D, isGarage: boolean): void {
+  private renderBackdrop(
+    ctx: CanvasRenderingContext2D,
+    theme: FacilityDefinition['theme'],
+  ): void {
     const grad = ctx.createRadialGradient(
       this.width * 0.52,
       this.height * 0.48,
@@ -506,10 +597,14 @@ export class CanvasRenderer implements IsoRenderer {
       this.height * 0.5,
       Math.max(this.width, this.height) * 0.72,
     );
-    if (isGarage) {
+    if (theme === 'garage') {
       grad.addColorStop(0, '#1B1A26');
       grad.addColorStop(0.55, '#101424');
       grad.addColorStop(1, PALETTE.bg);
+    } else if (theme === 'corporate') {
+      grad.addColorStop(0, '#15233B');
+      grad.addColorStop(0.58, '#0C1526');
+      grad.addColorStop(1, '#060B15');
     } else {
       grad.addColorStop(0, '#121E36');
       grad.addColorStop(0.6, '#0D1426');
@@ -519,11 +614,59 @@ export class CanvasRenderer implements IsoRenderer {
     ctx.fillRect(0, 0, this.width, this.height);
 
     // Faint pixel blueprint dot matrix in background
-    ctx.fillStyle = hexToRgba(isGarage ? PALETTE.garageLamp : PALETTE.compute, 0.06);
+    const dotColor =
+      theme === 'garage'
+        ? PALETTE.garageLamp
+        : theme === 'corporate'
+          ? SHADES.corpAccent
+          : PALETTE.compute;
+    ctx.fillStyle = hexToRgba(dotColor, theme === 'corporate' ? 0.05 : 0.06);
     const step = 32;
     for (let y = 16; y < this.height; y += step) {
       for (let x = 16; x < this.width; x += step) {
         ctx.fillRect(x, y, 2, 2);
+      }
+    }
+  }
+
+  private renderGarageCornerProps(
+    ctx: CanvasRenderingContext2D,
+    occupiedFloorTiles: Set<string>,
+    camera: CameraState,
+  ): void {
+    // Cozy startup sofa & patterned rug tucked along right edge (6,4)-(7,4) only if clear
+    if (!occupiedFloorTiles.has('6,4') && !occupiedFloorTiles.has('7,4') && !occupiedFloorTiles.has('6,5')) {
+      const sofa = sharedSpriteCache.getPropSprite('sofa_rug');
+      if (sofa) {
+        const sAnchor = tileTopToScreen(6.15, 4.15, camera);
+        ctx.save();
+        ctx.globalAlpha = 0.94;
+        ctx.drawImage(
+          sofa.canvas,
+          snapPixel(sAnchor.x - sofa.anchorX * camera.zoom * 0.85),
+          snapPixel(sAnchor.y - sofa.anchorY * camera.zoom * 0.85),
+          snapPixel(sofa.width * camera.zoom * 0.85),
+          snapPixel(sofa.height * camera.zoom * 0.85),
+        );
+        ctx.restore();
+      }
+    }
+
+    // Stacked cardboard shipping boxes tucked along left corner (0,5) only if clear
+    if (!occupiedFloorTiles.has('0,5') && !occupiedFloorTiles.has('0,6')) {
+      const boxes = sharedSpriteCache.getPropSprite('cardboard_boxes');
+      if (boxes) {
+        const bAnchor = tileTopToScreen(0.08, 5.15, camera);
+        ctx.save();
+        ctx.globalAlpha = 0.95;
+        ctx.drawImage(
+          boxes.canvas,
+          snapPixel(bAnchor.x - boxes.anchorX * camera.zoom * 0.82),
+          snapPixel(bAnchor.y - boxes.anchorY * camera.zoom * 0.82),
+          snapPixel(boxes.width * camera.zoom * 0.82),
+          snapPixel(boxes.height * camera.zoom * 0.82),
+        );
+        ctx.restore();
       }
     }
   }
@@ -536,7 +679,14 @@ export class CanvasRenderer implements IsoRenderer {
     timeMs: number,
   ): void {
     const isGarage = def.theme === 'garage';
-    const wallH = (isGarage ? WALL_HEIGHT_GARAGE : WALL_HEIGHT_INDUSTRIAL) * camera.zoom;
+    const isCorp = def.theme === 'corporate';
+    const wallH = (
+      isGarage
+        ? WALL_HEIGHT_GARAGE
+        : isCorp
+          ? WALL_HEIGHT_CORPORATE
+          : WALL_HEIGHT_INDUSTRIAL
+    ) * camera.zoom;
     const thick = Math.max(4, Math.round(8 * camera.zoom));
 
     const nwTop = tileTopToScreen(0, 0, camera);
@@ -551,7 +701,11 @@ export class CanvasRenderer implements IsoRenderer {
       swTop,
     ];
     tracePoly(ctx, leftWall);
-    ctx.fillStyle = isGarage ? PALETTE.garageBrickDark : SHADES.indWallDark;
+    ctx.fillStyle = isGarage
+      ? PALETTE.garageBrickDark
+      : isCorp
+        ? SHADES.corpWallDark
+        : SHADES.indWallDark;
     ctx.fill();
     ctx.strokeStyle = SHADES.outline;
     ctx.lineWidth = 1.5;
@@ -565,14 +719,18 @@ export class CanvasRenderer implements IsoRenderer {
       nwTop,
     ];
     tracePoly(ctx, rightWall);
-    ctx.fillStyle = isGarage ? PALETTE.garageBrickLight : PALETTE.industrialWall;
+    ctx.fillStyle = isGarage
+      ? PALETTE.garageBrickLight
+      : isCorp
+        ? SHADES.corpWallLight
+        : PALETTE.industrialWall;
     ctx.fill();
     ctx.strokeStyle = SHADES.outline;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // Wall thickness cap along top edges
-    ctx.fillStyle = isGarage ? '#3A231C' : '#334155';
+    ctx.fillStyle = isGarage ? '#3A231C' : isCorp ? '#475569' : '#334155';
     tracePoly(ctx, [
       { x: swTop.x - thick, y: swTop.y - wallH - thick * 0.5 },
       { x: nwTop.x, y: nwTop.y - wallH - thick * 0.7 },
@@ -624,6 +782,19 @@ export class CanvasRenderer implements IsoRenderer {
         }
       }
 
+      // Subtle warm brick accent patches for hand-crafted lived-in look
+      ctx.fillStyle = hexToRgba(SHADES.garageBrickHighlight, 0.22);
+      for (const [bx, rIdx] of [
+        [0.14, 2],
+        [0.42, 4],
+        [0.66, 3],
+        [0.84, 5],
+      ]) {
+        const px = nwTop.x + (neTop.x - nwTop.x) * bx;
+        const py = nwTop.y + (neTop.y - nwTop.y) * bx - (wallH * rIdx) / rows;
+        ctx.fillRect(snapPixel(px), snapPixel(py), snapPixel(14 * camera.zoom), snapPixel(6 * camera.zoom));
+      }
+
       // Warm dark wainscoting baseboard along lower wall
       const dadoH = 14 * camera.zoom;
       ctx.fillStyle = hexToRgba(SHADES.garageTrim, 0.88);
@@ -655,6 +826,50 @@ export class CanvasRenderer implements IsoRenderer {
         );
       }
 
+      // Wall-mounted whiteboard with neural network sketch above founder area
+      const whiteboard = sharedSpriteCache.getPropSprite('wall_whiteboard');
+      if (whiteboard) {
+        const wbAnchor = tileTopToScreen(4.1, 0.04, camera);
+        ctx.drawImage(
+          whiteboard.canvas,
+          snapPixel(wbAnchor.x - whiteboard.anchorX * camera.zoom * 0.88),
+          snapPixel(wbAnchor.y - whiteboard.anchorY * camera.zoom * 0.88 - 44 * camera.zoom),
+          snapPixel(whiteboard.width * camera.zoom * 0.88),
+          snapPixel(whiteboard.height * camera.zoom * 0.88),
+        );
+      }
+
+      // Retro neural-network poster taped on left-back brick wall
+      const poster = sharedSpriteCache.getPropSprite('wall_poster');
+      if (poster) {
+        const pAnchor = tileTopToScreen(0.04, 5.2, camera);
+        ctx.drawImage(
+          poster.canvas,
+          snapPixel(pAnchor.x - poster.anchorX * camera.zoom * 0.85),
+          snapPixel(pAnchor.y - poster.anchorY * camera.zoom * 0.85 - 48 * camera.zoom),
+          snapPixel(poster.width * camera.zoom * 0.85),
+          snapPixel(poster.height * camera.zoom * 0.85),
+        );
+      }
+
+      // Galvanized metal electrical conduits & junction box running along back walls
+      const condY = wallH * 0.82;
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = Math.max(1.8, 3 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - condY);
+      ctx.lineTo(nwTop.x, nwTop.y - condY);
+      ctx.lineTo(neTop.x, neTop.y - condY);
+      ctx.stroke();
+
+      // Tiny conduit mounting brackets & junction box near corner
+      const jBox = tileTopToScreen(0.04, 0.45, camera);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(snapPixel(jBox.x - 4 * camera.zoom), snapPixel(jBox.y - condY - 4 * camera.zoom), snapPixel(8 * camera.zoom), snapPixel(8 * camera.zoom));
+      ctx.strokeStyle = '#1E293B';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(snapPixel(jBox.x - 4 * camera.zoom), snapPixel(jBox.y - condY - 4 * camera.zoom), snapPixel(8 * camera.zoom), snapPixel(8 * camera.zoom));
+
       // Subtle coiled Ethernet/power cables hanging on left-back brick wall
       const cA = tileTopToScreen(0, 1.3, camera);
       const cB = tileTopToScreen(0, 2.8, camera);
@@ -670,7 +885,7 @@ export class CanvasRenderer implements IsoRenderer {
       );
       ctx.stroke();
 
-      ctx.strokeStyle = hexToRgba(PALETTE.compute, 0.45);
+      ctx.strokeStyle = hexToRgba(PALETTE.compute, 0.5);
       ctx.lineWidth = Math.max(1, 1.4 * camera.zoom);
       ctx.beginPath();
       ctx.moveTo(cA.x, cA.y - wallH * 0.58);
@@ -679,6 +894,21 @@ export class CanvasRenderer implements IsoRenderer {
         (cA.y + cB.y) / 2 - wallH * 0.36,
         cB.x,
         cB.y - wallH * 0.54,
+      );
+      ctx.stroke();
+
+      // Secondary amber power cable drape near founder corner
+      const dA = tileTopToScreen(4.8, 0, camera);
+      const dB = tileTopToScreen(6.6, 0, camera);
+      ctx.strokeStyle = hexToRgba('#F59E0B', 0.48);
+      ctx.lineWidth = Math.max(1, 1.5 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(dA.x, dA.y - wallH * 0.81);
+      ctx.quadraticCurveTo(
+        (dA.x + dB.x) / 2,
+        (dA.y + dB.y) / 2 - wallH * 0.64,
+        dB.x,
+        dB.y - wallH * 0.81,
       );
       ctx.stroke();
 
@@ -710,6 +940,158 @@ export class CanvasRenderer implements IsoRenderer {
         ctx.beginPath();
         ctx.arc(p.x, lampY + 26 * camera.zoom, 64 * camera.zoom, 0, Math.PI * 2);
         ctx.fill();
+      }
+    } else if (isCorp) {
+      // Corporate Office & Lab C architectural acoustic panels & vertical aluminum reveals
+      ctx.strokeStyle = hexToRgba(SHADES.corpWallSeam, 0.85);
+      ctx.lineWidth = Math.max(1, camera.zoom);
+      for (let i = 1; i < def.gridWidth; i++) {
+        const ptR = tileTopToScreen(i, 0, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptR.x, ptR.y - wallH);
+        ctx.lineTo(ptR.x, ptR.y);
+        ctx.stroke();
+      }
+      for (let j = 1; j < def.gridHeight; j++) {
+        const ptL = tileTopToScreen(0, j, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptL.x, ptL.y - wallH);
+        ctx.lineTo(ptL.x, ptL.y);
+        ctx.stroke();
+      }
+
+      // Horizontal sleek frosted glass & cyan accent ribbon along both walls
+      const ribBot = wallH * 0.56;
+      const ribTop = wallH * 0.61;
+      ctx.fillStyle = hexToRgba(SHADES.corpAccent, 0.2);
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+        { x: swTop.x, y: swTop.y - ribBot },
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribBot },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+      ]);
+      ctx.fill();
+
+      // Overhead brushed cable busbar & chilled coolant header
+      const trayY = wallH * 0.86;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = Math.max(2, 4 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - trayY);
+      ctx.lineTo(nwTop.x, nwTop.y - trayY);
+      ctx.lineTo(neTop.x, neTop.y - trayY);
+      ctx.stroke();
+
+      const coldY = wallH * 0.78;
+      ctx.strokeStyle = SHADES.upsCyan;
+      ctx.lineWidth = Math.max(1.8, 3 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - coldY);
+      ctx.lineTo(nwTop.x, nwTop.y - coldY);
+      ctx.lineTo(neTop.x, neTop.y - coldY);
+      ctx.stroke();
+
+      // Corporate glass whiteboard on left-back wall
+      const poster = sharedSpriteCache.getPropSprite('wall_poster');
+      if (poster) {
+        const pAnchor = tileTopToScreen(0.05, 8.2, camera);
+        ctx.drawImage(
+          poster.canvas,
+          snapPixel(pAnchor.x - poster.anchorX * camera.zoom * 0.9),
+          snapPixel(pAnchor.y - poster.anchorY * camera.zoom * 0.9 - 46 * camera.zoom),
+          snapPixel(poster.width * camera.zoom * 0.9),
+          snapPixel(poster.height * camera.zoom * 0.9),
+        );
+      }
+
+      // Corporate signage & neural-lab whiteboard on right-back wall
+      const wb = sharedSpriteCache.getPropSprite('wall_whiteboard');
+      if (wb) {
+        const wbAnchor = tileTopToScreen(3.4, 0.05, camera);
+        ctx.drawImage(
+          wb.canvas,
+          snapPixel(wbAnchor.x - wb.anchorX * camera.zoom * 1.0),
+          snapPixel(wbAnchor.y - wb.anchorY * camera.zoom * 1.0 - 44 * camera.zoom),
+          snapPixel(wb.width * camera.zoom * 1.0),
+          snapPixel(wb.height * camera.zoom * 1.0),
+        );
+      }
+
+      // Crisp illuminated "LAB C" corporate plaque near executive glass bay
+      const signPt = tileTopToScreen(6.2, 0.02, camera);
+      const signY = signPt.y - wallH * 0.7;
+      ctx.save();
+      ctx.font = `bold ${Math.max(8, Math.round(10 * camera.zoom))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = hexToRgba('#0F172A', 0.85);
+      ctx.strokeStyle = hexToRgba(SHADES.corpAccent, 0.65);
+      ctx.lineWidth = 1;
+      const label = 'NEUROBYTE · LAB C';
+      const sw = ctx.measureText(label).width + 10 * camera.zoom;
+      const sh = 16 * camera.zoom;
+      ctx.beginPath();
+      ctx.roundRect(snapPixel(signPt.x - sw / 2), snapPixel(signY - sh / 2), snapPixel(sw), snapPixel(sh), 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = SHADES.corpAccent;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, snapPixel(signPt.x), snapPixel(signY + 0.5));
+      ctx.restore();
+
+      // Clean ceiling daylight-cool LED strip fixtures with soft downward wash
+      for (const lx of [2, 5.5, 9]) {
+        const p = tileTopToScreen(lx, 0, camera);
+        const ly = p.y - wallH * 0.93;
+        ctx.fillStyle = '#E0F2FE';
+        ctx.fillRect(
+          snapPixel(p.x - 20 * camera.zoom),
+          snapPixel(ly),
+          snapPixel(40 * camera.zoom),
+          Math.max(2, snapPixel(2.8 * camera.zoom)),
+        );
+        const wash = ctx.createRadialGradient(p.x, ly + 8 * camera.zoom, 2, p.x, ly + 28 * camera.zoom, 62 * camera.zoom);
+        wash.addColorStop(0, hexToRgba(SHADES.corpAccent, 0.14));
+        wash.addColorStop(1, hexToRgba(SHADES.corpAccent, 0));
+        ctx.fillStyle = wash;
+        ctx.beginPath();
+        ctx.arc(p.x, ly + 28 * camera.zoom, 62 * camera.zoom, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Brushed stainless steel baseboard
+      const dadoH = 10 * camera.zoom;
+      ctx.fillStyle = '#1E293B';
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - dadoH },
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        nwTop,
+        swTop,
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        { x: neTop.x, y: neTop.y - dadoH },
+        neTop,
+        nwTop,
+      ]);
+      ctx.fill();
+
+      if (facility.telemetry.powerOverloaded) {
+        const pulse = 0.4 + 0.5 * Math.sin(timeMs * 0.01);
+        ctx.strokeStyle = hexToRgba(PALETTE.danger, pulse);
+        ctx.lineWidth = Math.max(3, 6 * camera.zoom);
+        ctx.beginPath();
+        ctx.moveTo(swTop.x, swTop.y - trayY);
+        ctx.lineTo(nwTop.x, nwTop.y - trayY);
+        ctx.lineTo(neTop.x, neTop.y - trayY);
+        ctx.stroke();
       }
     } else {
       // Nave B-1 industrial wall panel seams
@@ -807,6 +1189,7 @@ export class CanvasRenderer implements IsoRenderer {
     buildMode: boolean,
   ): void {
     const isGarage = def.theme === 'garage';
+    const isCorp = def.theme === 'corporate';
     const occupied = new Set<string>();
     for (const item of facility.gridItems) {
       if (item.wallMounted) continue;
@@ -828,6 +1211,10 @@ export class CanvasRenderer implements IsoRenderer {
           } else {
             key = (x + y) % 2 === 0 ? 'garage_a' : 'garage_b';
           }
+        } else if (isCorp) {
+          // Corporate raised slate tiles with clean cold-aisle vent corridors
+          const isVentRow = (y === 4 || y === 7) && x >= 3 && x <= 10;
+          key = isVentRow ? 'corp_vent' : (x + y) % 2 === 0 ? 'corp_a' : 'corp_b';
         } else {
           // Cold-aisle perforated vent strips across industrial datacenter floor
           const isVentRow = (y === 4 || y === 7) && x >= 1 && x <= 9;
@@ -878,21 +1265,69 @@ export class CanvasRenderer implements IsoRenderer {
         hexToRgba(SHADES.hazardYellow, 0.45),
         Math.max(1, 1.5 * camera.zoom),
       );
-      // Warm woven accent rug under founder coding desk (decorative floor decal)
+      // Warm crimson patterned accent rug under founder coding desk (decorative floor decal)
       const desk = facility.gridItems.find((i) => i.objectType === 'founder_desk');
       if (desk) {
         drawFootprintDiamond(
           ctx,
-          desk.gridX + 0.08,
-          desk.gridY + 0.08,
-          desk.width - 0.16,
-          desk.height + 0.45,
+          desk.gridX + 0.04,
+          desk.gridY + 0.04,
+          desk.width - 0.08,
+          desk.height + 0.52,
           camera,
-          hexToRgba(SHADES.garageRug, 0.52),
-          hexToRgba(SHADES.garageRugAccent, 0.72),
-          Math.max(1, 1.5 * camera.zoom),
+          hexToRgba(SHADES.rugCrimson, 0.62),
+          hexToRgba(SHADES.rugGold, 0.72),
+          Math.max(1, 1.6 * camera.zoom),
+        );
+        drawFootprintDiamond(
+          ctx,
+          desk.gridX + 0.2,
+          desk.gridY + 0.2,
+          desk.width - 0.4,
+          desk.height + 0.2,
+          camera,
+          hexToRgba(SHADES.garageRugAccent, 0.28),
+          hexToRgba('#FDE68A', 0.35),
+          Math.max(0.8, 1 * camera.zoom),
         );
       }
+    } else if (isCorp) {
+      // Dedicated cooling & UPS utility zone on left side of Lab C
+      drawFootprintDiamond(
+        ctx,
+        0.18,
+        1.15,
+        2.65,
+        5.7,
+        camera,
+        hexToRgba(SHADES.upsCyan, 0.05),
+        hexToRgba(SHADES.upsCyan, 0.42),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      // Subtle cyan perimeter stripe
+      drawFootprintDiamond(
+        ctx,
+        0.15,
+        0.15,
+        def.gridWidth - 0.3,
+        def.gridHeight - 0.3,
+        camera,
+        'rgba(0,0,0,0)',
+        hexToRgba(SHADES.corpAccent, 0.24),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      // Sleek lobby entrance zone at (5,10)-(6,11)
+      drawFootprintDiamond(
+        ctx,
+        5,
+        10,
+        2,
+        2,
+        camera,
+        hexToRgba(SHADES.corpAccent, 0.1),
+        hexToRgba(SHADES.corpAccent, 0.52),
+        Math.max(1, 1.5 * camera.zoom),
+      );
     } else {
       // Industrial yellow safety aisle perimeter & entrance lane
       drawFootprintDiamond(
@@ -996,11 +1431,13 @@ export class CanvasRenderer implements IsoRenderer {
       const isRack =
         item.objectType === 'workbench_rack' ||
         item.objectType === 'rack_12u' ||
-        item.objectType === 'rack_24u';
+        item.objectType === 'rack_24u' ||
+        item.objectType === 'rack_42u';
       const isCooling =
         item.objectType === 'wall_extractor' ||
         item.objectType === 'split_ac' ||
-        item.objectType === 'chiller_compact';
+        item.objectType === 'chiller_compact' ||
+        item.objectType === 'liquid_cooling_unit';
 
       if (isRack) {
         const serverCount = item.rackId
@@ -1050,9 +1487,13 @@ export class CanvasRenderer implements IsoRenderer {
         item.objectType === 'workbench_rack' ||
         item.objectType === 'rack_12u' ||
         item.objectType === 'rack_24u' ||
+        item.objectType === 'rack_42u' ||
+        item.objectType === 'ups_basic' ||
+        item.objectType === 'ups_industrial' ||
         item.objectType === 'wall_extractor' ||
         item.objectType === 'split_ac' ||
-        item.objectType === 'chiller_compact';
+        item.objectType === 'chiller_compact' ||
+        item.objectType === 'liquid_cooling_unit';
       if (!isPowered) continue;
 
       const fp = getRotatedFootprint(item.width, item.height, item.rotation);
@@ -1060,13 +1501,17 @@ export class CanvasRenderer implements IsoRenderer {
       const isCooling =
         item.objectType === 'wall_extractor' ||
         item.objectType === 'split_ac' ||
-        item.objectType === 'chiller_compact';
+        item.objectType === 'chiller_compact' ||
+        item.objectType === 'liquid_cooling_unit';
+      const isUps = item.objectType === 'ups_basic' || item.objectType === 'ups_industrial';
 
       ctx.strokeStyle = facility.telemetry.powerOverloaded
         ? PALETTE.danger
-        : isCooling
-          ? PALETTE.pipeCold
-          : PALETTE.powerTray;
+        : isUps
+          ? SHADES.upsCyan
+          : isCooling
+            ? PALETTE.pipeCold
+            : PALETTE.powerTray;
 
       // Orthogonal Manhattan cable run along isometric floor axes
       const elbow = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, panel.gridY, camera);
@@ -1136,15 +1581,18 @@ export class CanvasRenderer implements IsoRenderer {
     ctx: CanvasRenderingContext2D,
     def: FacilityDefinition,
     camera: CameraState,
-    isGarage: boolean,
+    theme: FacilityDefinition['theme'],
     timeMs: number,
   ): void {
     const center = tileTopToScreen(def.gridWidth * 0.5, def.gridHeight * 0.5, camera);
     const radius = Math.max(def.gridWidth, def.gridHeight) * HALF_TILE_W * camera.zoom * 1.1;
     const breath = 0.94 + 0.06 * Math.sin(timeMs * 0.0012);
     const g = ctx.createRadialGradient(center.x, center.y - HALF_TILE_H * camera.zoom, 10, center.x, center.y, radius);
-    if (isGarage) {
+    if (theme === 'garage') {
       g.addColorStop(0, hexToRgba(PALETTE.garageLamp, 0.06 * breath));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+    } else if (theme === 'corporate') {
+      g.addColorStop(0, hexToRgba(SHADES.corpAccent, 0.06 * breath));
       g.addColorStop(1, 'rgba(0,0,0,0)');
     } else {
       g.addColorStop(0, hexToRgba(PALETTE.compute, 0.05 * breath));
@@ -1157,7 +1605,10 @@ export class CanvasRenderer implements IsoRenderer {
     const ne = tileTopToScreen(def.gridWidth, 0, camera);
     const se = tileTopToScreen(def.gridWidth, def.gridHeight, camera);
     const sw = tileTopToScreen(0, def.gridHeight, camera);
-    ctx.strokeStyle = hexToRgba(isGarage ? '#3A3740' : '#334155', 0.6);
+    ctx.strokeStyle = hexToRgba(
+      theme === 'garage' ? '#3A3740' : theme === 'corporate' ? '#475569' : '#334155',
+      0.6,
+    );
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(sw.x, sw.y);
@@ -1166,7 +1617,12 @@ export class CanvasRenderer implements IsoRenderer {
     ctx.stroke();
 
     // Small pixel corner tick at front-bottom vertex
-    ctx.fillStyle = isGarage ? PALETTE.garageLamp : PALETTE.compute;
+    ctx.fillStyle =
+      theme === 'garage'
+        ? PALETTE.garageLamp
+        : theme === 'corporate'
+          ? SHADES.corpAccent
+          : PALETTE.compute;
     ctx.fillRect(se.x - 2, se.y - 1, 4, 2);
 
     // Suppress unused TILE_H warning while keeping geometry consistent

@@ -58,6 +58,27 @@ describe('isoMath', () => {
     }
   });
 
+  it('centers office-c (corporate 12x12) inside viewport and round-trips all tiles', () => {
+    const def = getFacilityDefById('office-c');
+    expect(def.theme).toBe('corporate');
+    expect(def.gridWidth).toBe(12);
+    expect(def.gridHeight).toBe(12);
+
+    const camera = centerCameraOnFacility(1440, 900, 'office-c');
+    const center = tileToScreen(def.gridWidth / 2, def.gridHeight / 2, camera);
+    expect(center.x).toBeGreaterThan(360);
+    expect(center.x).toBeLessThan(1180);
+    expect(center.y).toBeGreaterThan(220);
+    expect(center.y).toBeLessThan(720);
+
+    for (let x = 0; x < def.gridWidth; x++) {
+      for (let y = 0; y < def.gridHeight; y++) {
+        const screen = tileToScreen(x, y, camera);
+        expect(screenToTile(screen.x, screen.y, camera, 'office-c')).toEqual({ x, y });
+      }
+    }
+  });
+
   it('returns null when screen coordinate lies outside facility bounds', () => {
     const camera: CameraState = { offsetX: 400, offsetY: 150, zoom: 1 };
     expect(screenToTile(-5000, -5000, camera, 'garage')).toBeNull();

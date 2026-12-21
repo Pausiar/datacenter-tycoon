@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { createInitialGameState } from '@/sim/initialState';
 import type { GridItem } from '@/sim/types';
 import {
+  ALL_EMPLOYEE_CHARACTER_ROLES,
   CHARACTER_METRICS,
+  MAX_VISIBLE_STAFF_BY_THEME,
+  getCharacterRolePalette,
   getFacilityCharacters,
   isItemInFrontOfPoint,
 } from '../characters';
+import type { EmployeeInstance } from '@/sim/types';
 
 describe('characters', () => {
   it('uses adult pixel heights proportioned against furniture and racks', () => {
@@ -129,5 +133,83 @@ describe('characters', () => {
     expect(isItemInFrontOfPoint(office, 9.85, 2.45)).toBe(false);
     // Wall-mounted panel never occludes floor characters
     expect(isItemInFrontOfPoint(panel, 0.5, 3.5)).toBe(false);
+  });
+
+  it('defines distinct outfits and props for all 6 EmployeeRole variants', () => {
+    expect(ALL_EMPLOYEE_CHARACTER_ROLES).toHaveLength(6);
+    const topColors = new Set<string>();
+    const propKinds = new Set<string>();
+
+    for (const role of ALL_EMPLOYEE_CHARACTER_ROLES) {
+      const palette = getCharacterRolePalette(role);
+      expect(palette.topMain).toMatch(/^#[0-9A-F]{6}$/i);
+      topColors.add(palette.topMain);
+      propKinds.add(palette.propKind);
+    }
+
+    // Every role has a distinct primary garment color and handheld prop
+    expect(topColors.size).toBe(6);
+    expect(propKinds.size).toBe(6);
+
+    // Founder keeps hoodie + headset; maintenance_tech keeps yellow hard hat + vest
+    expect(getCharacterRolePalette('founder').headset).toBeTruthy();
+    expect(getCharacterRolePalette('maintenance_tech').hardHat).toBeTruthy();
+    expect(getCharacterRolePalette('maintenance_tech').vestMain).toBeTruthy();
+  });
+
+  it('spawns live staff sprites assigned to active facility and caps crowd size', () => {
+    const state = createInitialGameState();
+    const makeEmp = (
+      id: string,
+      role: EmployeeInstance['role'],
+      facilityId: EmployeeInstance['assignedFacilityId'],
+      seed: number,
+    ): EmployeeInstance => ({
+      id,
+      name: `Emp ${id}`,
+      role,
+      seniority: 'mid',
+      stars: 3,
+      experience: 40,
+      productivity: 1.0,
+      monthlySalaryEur: 3500,
+      motivation: 80,
+      loyalty: 80,
+      assignedFacilityId: facilityId,
+      assignedProjectId: null,
+      trainingCourseDaysLeft: 0,
+      resignationWarningDays: 0,
+      avatarSeed: seed,
+      hiredAtDay: 1,
+    });
+
+    // Empty staff list still keeps founder in garage
+    const garageEmpty = getFacilityCharacters(state.facilities.garage, false, 1000, []);
+    expect(garageEmpty).toHaveLength(1);
+    expect(garageEmpty[0].role).toBe('founder');
+
+    // Six employees assigned to garage -> founder + capped staff count
+    const garageStaff = ALL_EMPLOYEE_CHARACTER_ROLES.map((role, i) =>
+      makeEmp(`g${i}`, role, 'garage', i + 1),
+    );
+    const garageChars = getFacilityCharacters(state.facilities.garage, true, 2000, garageStaff);
+    expect(garageChars[0].role).toBe('founder');
+    expect(garageChars.length).toBe(1 + MAX_VISIBLE_STAFF_BY_THEME.garage);
+
+    // All 6 roles fit comfortably inside office-c alongside founder
+    const officeStaff = ALL_EMPLOYEE_CHARACTER_ROLES.map((role, i) =>
+      makeEmp(`o${i}`, role, 'office-c', i + 10),
+    );
+    const officeChars = getFacilityCharacters(state.facilities['office-c'], false, 2000, officeStaff);
+    expect(officeChars).toHaveLength(1 + 6);
+    for (const role of ALL_EMPLOYEE_CHARACTER_ROLES) {
+      expect(officeChars.some((c) => c.role === role)).toBe(true);
+    }
+    for (const c of officeChars) {
+      expect(c.posX).toBeGreaterThanOrEqual(0);
+      expect(c.posX).toBeLessThan(12);
+      expect(c.posY).toBeGreaterThanOrEqual(0);
+      expect(c.posY).toBeLessThan(12);
+    }
   });
 });
