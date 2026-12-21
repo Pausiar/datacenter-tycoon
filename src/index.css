@@ -1,0 +1,32 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --dc-bg: #0b1020;
+  --dc-surface: #131b2e;
+  --dc-border: #25324d;
+  --dc-active: #1e2b48;
+  --dc-money: #22c55e;
+  --dc-ai: #a855f7;
+  --dc-compute: #06b6d4;
+  --dc-energy: #f59e0b;
+  --dc-danger: #ef4444;
+  --dc-text: #f8fafc;
+  --dc-muted: #94a3b8;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--dc-bg);
+  color: var(--dc-text);
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
