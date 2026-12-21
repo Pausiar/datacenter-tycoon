@@ -15,3 +15,12 @@ export * from './staff';
 export * from './research';
 export * from './events';
 export * from './engine';
+export {
+  canMoveObject,
+  moveObject,
+  findFreeFloorTile,
+  ensureFloorStandForServer,
+} from './grid';
+export { takeLoan, repayLoanEarly } from './economy';
+export { reassignContractModel, evaluateContractHealth } from './inference';
+export { discardModel } from './training';

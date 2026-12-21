@@ -3,6 +3,7 @@ import { getPlaceableById } from '@/data/facilities';
 import { getRackUsedUnits, getServerRackUnits } from './cluster';
 import {
   calculateMissingParts,
+  cloneBuildSpec,
   createServerInstanceRecord,
   createServerTemplateRecord,
   evaluateServerBuild,
@@ -17,8 +18,10 @@ import {
   buyFacility,
   closeDayEconomy,
   closeMonthEconomy,
+  repayLoanEarly,
   sellComponent,
   sellServer,
+  takeLoan,
   upgradeFacilityPower,
 } from './economy';
 import {
@@ -29,10 +32,17 @@ import {
   stepEventsDaily,
   stepEventsTick,
 } from './events';
-import { placeObject, removeObject, rotateObject } from './grid';
+import {
+  ensureFloorStandForServer,
+  moveObject,
+  placeObject,
+  removeObject,
+  rotateObject,
+} from './grid';
 import {
   acceptContract,
   allocateServerWorkload,
+  reassignContractModel,
   setModelPriceTier,
   settleDailyContracts,
   stepInference,
@@ -64,14 +74,60 @@ import {
   stepStaffDaily,
   trainEmployee,
 } from './staff';
-import { publishModel, startTraining, stepTraining } from './training';
+import { discardModel, publishModel, startTraining, stepTraining } from './training';
 import type {
   ActionResult,
+  ComponentSlot,
   FacilityId,
   GameAction,
   GameState,
   ServerBuildSpec,
 } from './types';
+
+function areSpecsEquivalent(a: ServerBuildSpec, b: ServerBuildSpec): boolean {
+  const partsA = getSpecPartList(a);
+  const partsB = getSpecPartList(b);
+  if (partsA.length !== partsB.length) return false;
+  const countsA = new Map<string, number>();
+  for (const p of partsA) countsA.set(p.componentId, (countsA.get(p.componentId) ?? 0) + p.quantity);
+  for (const p of partsB) {
+    const remaining = (countsA.get(p.componentId) ?? 0) - p.quantity;
+    if (remaining < 0) return false;
+    countsA.set(p.componentId, remaining);
+  }
+  for (const qty of countsA.values()) {
+    if (qty !== 0) return false;
+  }
+  return true;
+}
+
+function resolveMissingPartsCost(
+  state: GameState,
+  missing: ReturnType<typeof calculateMissingParts>['missing'],
+): { ok: true; costEur: number } | { ok: false; errorCode: string; errorParams?: Record<string, string | number> } {
+  const eventMods = getActiveEventModifiers(state);
+  const researchMods = getResearchModifiers(state);
+  let missingCostEur = 0;
+
+  for (const entry of missing) {
+    const comp = getComponentById(entry.componentId);
+    if (!comp) {
+      return { ok: false, errorCode: 'error.invalidComponent' };
+    }
+    if (comp.requiresResearchId && !hasResearch(state, comp.requiresResearchId)) {
+      return {
+        ok: false,
+        errorCode: 'error.researchLocked',
+        errorParams: { nodeId: comp.requiresResearchId },
+      };
+    }
+    const slotMult = eventMods.componentPriceMultipliers[comp.slot] ?? 1;
+    const gpuMult = comp.slot === 'gpu' ? Math.max(slotMult, eventMods.gpuPriceMult) : slotMult;
+    missingCostEur += comp.priceEur * gpuMult * (1 - researchMods.bulkComponentDiscount) * entry.quantity;
+  }
+
+  return { ok: true, costEur: roundTo(missingCostEur, 2) };
+}
 
 function assembleServer(
   state: GameState,
@@ -80,6 +136,7 @@ function assembleServer(
     spec: ServerBuildSpec;
     rackId: string;
     facilityId: FacilityId;
+    autoPlaceOnFloor?: boolean;
     templateId: string | null;
     saveAsTemplate?: boolean;
     templateName?: string;
@@ -96,60 +153,65 @@ function assembleServer(
     return { state, ok: false, errorCode: 'error.invalidBuild' };
   }
 
-  const rack = state.racks.find(
-    (r) => r.id === params.rackId && r.facilityId === params.facilityId,
-  );
-  if (!rack) {
-    return { state, ok: false, errorCode: 'error.invalidRack' };
-  }
-
   const requiredU = getServerRackUnits(params.spec);
-  if (getRackUsedUnits(state, rack.id) + requiredU > rack.capacityU) {
-    return { state, ok: false, errorCode: 'error.invalidRack' };
+  if (!params.autoPlaceOnFloor) {
+    const rack = state.racks.find(
+      (r) => r.id === params.rackId && r.facilityId === params.facilityId,
+    );
+    if (!rack) {
+      return { state, ok: false, errorCode: 'error.invalidRack' };
+    }
+    if (getRackUsedUnits(state, rack.id) + requiredU > rack.capacityU) {
+      return { state, ok: false, errorCode: 'error.invalidRack' };
+    }
   }
 
   const parts = getSpecPartList(params.spec);
-  const { missing } = calculateMissingParts(params.spec, state.inventory);
-
-  if (missing.length > 0 && !params.buyMissingParts) {
-    return { state, ok: false, errorCode: 'error.insufficientInventory' };
-  }
-
-  // Validate all part IDs exist in catalog, plus research gates & dynamic pricing on missing parts.
-  const eventMods = getActiveEventModifiers(state);
-  const researchMods = getResearchModifiers(state);
-  let missingCostEur = 0;
-
   for (const part of parts) {
     if (!getComponentById(part.componentId)) {
       return { state, ok: false, errorCode: 'error.invalidComponent' };
     }
   }
 
-  for (const entry of missing) {
-    const comp = getComponentById(entry.componentId);
-    if (!comp) {
-      return { state, ok: false, errorCode: 'error.invalidComponent' };
-    }
-    if (comp.requiresResearchId && !hasResearch(state, comp.requiresResearchId)) {
-      return {
-        state,
-        ok: false,
-        errorCode: 'error.researchLocked',
-        errorParams: { nodeId: comp.requiresResearchId },
-      };
-    }
-    const slotMult = eventMods.componentPriceMultipliers[comp.slot] ?? 1;
-    const gpuMult = comp.slot === 'gpu' ? Math.max(slotMult, eventMods.gpuPriceMult) : slotMult;
-    missingCostEur += comp.priceEur * gpuMult * (1 - researchMods.bulkComponentDiscount) * entry.quantity;
+  const { missing } = calculateMissingParts(params.spec, state.inventory);
+  if (missing.length > 0 && !params.buyMissingParts) {
+    return { state, ok: false, errorCode: 'error.insufficientInventory' };
   }
-  missingCostEur = roundTo(missingCostEur, 2);
+
+  const missingPricing = resolveMissingPartsCost(state, missing);
+  if (!missingPricing.ok) {
+    return {
+      state,
+      ok: false,
+      errorCode: missingPricing.errorCode,
+      errorParams: missingPricing.errorParams,
+    };
+  }
+  const missingCostEur = missingPricing.costEur;
 
   if (missingCostEur > 0 && state.economy.balanceEur < missingCostEur) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
 
-  const nextInventory = { ...state.inventory };
+  let workingState = state;
+  let resolvedRackId = params.rackId;
+  if (params.autoPlaceOnFloor) {
+    const ensured = ensureFloorStandForServer(state, params.facilityId, requiredU);
+    if (!ensured.ok || !ensured.rackId) {
+      return { state, ok: false, errorCode: ensured.errorCode ?? 'error.noFreeFloorTile' };
+    }
+    workingState = ensured.state;
+    resolvedRackId = ensured.rackId;
+  }
+
+  const rack = workingState.racks.find(
+    (r) => r.id === resolvedRackId && r.facilityId === params.facilityId,
+  );
+  if (!rack || getRackUsedUnits(workingState, rack.id) + requiredU > rack.capacityU) {
+    return { state, ok: false, errorCode: 'error.invalidRack' };
+  }
+
+  const nextInventory = { ...workingState.inventory };
   for (const part of parts) {
     const owned = nextInventory[part.componentId] ?? 0;
     const remaining = owned - part.quantity;
@@ -160,21 +222,21 @@ function assembleServer(
     }
   }
 
-  let nextTemplates = state.templates;
-  let nextTemplateIdCounter = state.nextIds.template;
+  let nextTemplates = workingState.templates;
+  let nextTemplateIdCounter = workingState.nextIds.template;
   let resolvedTemplateId = params.templateId;
 
   if (params.saveAsTemplate) {
     const tplId = `tpl_${nextTemplateIdCounter}`;
     const tplName = params.templateName?.trim() || params.name.trim() || `Plantilla ${nextTemplateIdCounter}`;
-    const tpl = createServerTemplateRecord(tplId, tplName, params.spec, state.clock.day);
+    const tpl = createServerTemplateRecord(tplId, tplName, params.spec, workingState.clock.day);
     nextTemplates = [...nextTemplates, tpl];
     nextTemplateIdCounter += 1;
     resolvedTemplateId = tplId;
   }
 
-  const serverId = `srv_${state.nextIds.server}`;
-  const serverName = params.name.trim() || `SRV-${String(state.nextIds.server).padStart(3, '0')}`;
+  const serverId = `srv_${workingState.nextIds.server}`;
+  const serverName = params.name.trim() || `SRV-${String(workingState.nextIds.server).padStart(3, '0')}`;
   const server = createServerInstanceRecord({
     id: serverId,
     name: serverName,
@@ -183,33 +245,33 @@ function assembleServer(
     rackId: rack.id,
     spec: params.spec,
     stats: evalResult.stats,
-    createdAtDay: state.clock.day,
+    createdAtDay: workingState.clock.day,
   });
 
   let nextState: GameState = {
-    ...state,
+    ...workingState,
     inventory: nextInventory,
     templates: nextTemplates,
-    servers: [...state.servers, server],
-    racks: state.racks.map((r) =>
+    servers: [...workingState.servers, server],
+    racks: workingState.racks.map((r) =>
       r.id === rack.id ? { ...r, serverIds: [...r.serverIds, serverId] } : r,
     ),
     economy: {
-      ...state.economy,
-      balanceEur: roundTo(state.economy.balanceEur - missingCostEur, 2),
+      ...workingState.economy,
+      balanceEur: roundTo(workingState.economy.balanceEur - missingCostEur, 2),
       dayAccumulator: {
-        ...state.economy.dayAccumulator,
-        capexEur: roundTo(state.economy.dayAccumulator.capexEur + missingCostEur, 2),
+        ...workingState.economy.dayAccumulator,
+        capexEur: roundTo(workingState.economy.dayAccumulator.capexEur + missingCostEur, 2),
       },
-      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + missingCostEur, 2),
+      lifetimeExpensesEur: roundTo(workingState.economy.lifetimeExpensesEur + missingCostEur, 2),
     },
     nextIds: {
-      ...state.nextIds,
-      server: state.nextIds.server + 1,
+      ...workingState.nextIds,
+      server: workingState.nextIds.server + 1,
       template: nextTemplateIdCounter,
     },
     flags: {
-      ...state.flags,
+      ...workingState.flags,
       firstServerBuilt: true,
     },
   };
@@ -224,11 +286,253 @@ function assembleServer(
   return { state: nextState, ok: true };
 }
 
+function modifyServerParts(
+  state: GameState,
+  params: {
+    serverId: string;
+    nextSpec: ServerBuildSpec;
+    buyMissingParts?: boolean;
+  },
+): ActionResult {
+  const server = state.servers.find((s) => s.id === params.serverId);
+  if (!server) {
+    return { state, ok: false, errorCode: 'error.serverNotFound' };
+  }
+
+  const normalizedNextSpec = cloneBuildSpec(params.nextSpec);
+  const evalResult = evaluateServerBuild(normalizedNextSpec);
+  if (!evalResult.valid) {
+    return { state, ok: false, errorCode: 'error.invalidBuild' };
+  }
+
+  const newParts = getSpecPartList(normalizedNextSpec);
+  for (const part of newParts) {
+    if (!getComponentById(part.componentId)) {
+      return { state, ok: false, errorCode: 'error.invalidComponent' };
+    }
+  }
+
+  const rack = state.racks.find((r) => r.id === server.rackId);
+  const oldRequiredU = getServerRackUnits(server.spec);
+  const newRequiredU = getServerRackUnits(normalizedNextSpec);
+  if (rack && getRackUsedUnits(state, rack.id) - oldRequiredU + newRequiredU > rack.capacityU) {
+    return { state, ok: false, errorCode: 'error.noSpaceInRack' };
+  }
+
+  const poolInventory: Record<string, number> = { ...state.inventory };
+  for (const part of getSpecPartList(server.spec)) {
+    poolInventory[part.componentId] = (poolInventory[part.componentId] ?? 0) + part.quantity;
+  }
+
+  const { missing } = calculateMissingParts(normalizedNextSpec, poolInventory);
+  if (missing.length > 0 && !params.buyMissingParts) {
+    return { state, ok: false, errorCode: 'error.insufficientInventory' };
+  }
+
+  const missingPricing = resolveMissingPartsCost(state, missing);
+  if (!missingPricing.ok) {
+    return {
+      state,
+      ok: false,
+      errorCode: missingPricing.errorCode,
+      errorParams: missingPricing.errorParams,
+    };
+  }
+  const missingCostEur = missingPricing.costEur;
+
+  if (missingCostEur > 0 && state.economy.balanceEur < missingCostEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  const nextInventory: Record<string, number> = { ...poolInventory };
+  for (const part of newParts) {
+    const available = nextInventory[part.componentId] ?? 0;
+    const remaining = available - part.quantity;
+    if (remaining > 0) {
+      nextInventory[part.componentId] = remaining;
+    } else {
+      delete nextInventory[part.componentId];
+    }
+  }
+
+  const specChanged = !areSpecsEquivalent(server.spec, normalizedNextSpec);
+  let nextState: GameState = {
+    ...state,
+    inventory: nextInventory,
+    servers: state.servers.map((s) =>
+      s.id === server.id
+        ? {
+            ...s,
+            templateId: specChanged ? null : s.templateId,
+            spec: normalizedNextSpec,
+            stats: { ...evalResult.stats },
+          }
+        : s,
+    ),
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - missingCostEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        capexEur: roundTo(state.economy.dayAccumulator.capexEur + missingCostEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + missingCostEur, 2),
+    },
+  };
+
+  if (nextState.facilities[server.facilityId]?.unlocked) {
+    nextState = stepFacilityPhysics(nextState, server.facilityId).state;
+  }
+
+  nextState = pushNotification(nextState, {
+    severity: 'info',
+    type: 'hardware',
+    code: 'notif.serverPartsModified',
+    params: { name: server.name },
+  });
+
+  return { state: nextState, ok: true };
+}
+
+function stripServerPart(
+  state: GameState,
+  serverId: string,
+  slot: ComponentSlot,
+  sellDirectly?: boolean,
+): ActionResult {
+  const server = state.servers.find((s) => s.id === serverId);
+  if (!server) {
+    return { state, ok: false, errorCode: 'error.serverNotFound' };
+  }
+
+  const nextSpec = cloneBuildSpec(server.spec);
+  let removedComponentId: string | null = null;
+
+  switch (slot) {
+    case 'network':
+      if (!nextSpec.networkId) {
+        return { state, ok: false, errorCode: 'error.invalidComponent' };
+      }
+      removedComponentId = nextSpec.networkId;
+      nextSpec.networkId = null;
+      break;
+
+    case 'gpu':
+      if (!nextSpec.gpuId || nextSpec.gpuCount <= 0) {
+        return { state, ok: false, errorCode: 'error.invalidComponent' };
+      }
+      removedComponentId = nextSpec.gpuId;
+      nextSpec.gpuCount -= 1;
+      if (nextSpec.gpuCount <= 0) {
+        nextSpec.gpuId = null;
+        nextSpec.gpuCount = 0;
+      }
+      break;
+
+    case 'cpu':
+      if (!nextSpec.cpuId || nextSpec.cpuCount <= 1) {
+        return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+      }
+      removedComponentId = nextSpec.cpuId;
+      nextSpec.cpuCount -= 1;
+      break;
+
+    case 'ram':
+      if (!nextSpec.ramId || nextSpec.ramCount <= 1) {
+        return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+      }
+      removedComponentId = nextSpec.ramId;
+      nextSpec.ramCount -= 1;
+      break;
+
+    case 'storage':
+      if (!nextSpec.storageId || nextSpec.storageCount <= 1) {
+        return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+      }
+      removedComponentId = nextSpec.storageId;
+      nextSpec.storageCount -= 1;
+      break;
+
+    case 'psu':
+      if (!nextSpec.psuId || nextSpec.psuCount <= 1) {
+        return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+      }
+      removedComponentId = nextSpec.psuId;
+      nextSpec.psuCount -= 1;
+      break;
+
+    case 'chassis':
+    case 'motherboard':
+    case 'cooling':
+      return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+  }
+
+  const removedComp = getComponentById(removedComponentId);
+  if (!removedComp) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  const evalResult = evaluateServerBuild(nextSpec);
+  if (!evalResult.valid) {
+    return { state, ok: false, errorCode: 'error.cannotStripRequiredPart' };
+  }
+
+  const saleEur = sellDirectly
+    ? roundTo(removedComp.priceEur * state.economy.hardwareResaleFactor, 2)
+    : 0;
+  const nextInventory = sellDirectly
+    ? state.inventory
+    : {
+        ...state.inventory,
+        [removedComponentId]: (state.inventory[removedComponentId] ?? 0) + 1,
+      };
+
+  let nextState: GameState = {
+    ...state,
+    inventory: nextInventory,
+    servers: state.servers.map((s) =>
+      s.id === server.id
+        ? {
+            ...s,
+            templateId: null,
+            spec: nextSpec,
+            stats: { ...evalResult.stats },
+          }
+        : s,
+    ),
+    economy: sellDirectly
+      ? {
+          ...state.economy,
+          balanceEur: roundTo(state.economy.balanceEur + saleEur, 2),
+          dayAccumulator: {
+            ...state.economy.dayAccumulator,
+            hardwareSalesEur: roundTo(state.economy.dayAccumulator.hardwareSalesEur + saleEur, 2),
+          },
+          lifetimeRevenueEur: roundTo(state.economy.lifetimeRevenueEur + saleEur, 2),
+        }
+      : state.economy,
+  };
+
+  if (nextState.facilities[server.facilityId]?.unlocked) {
+    nextState = stepFacilityPhysics(nextState, server.facilityId).state;
+  }
+
+  nextState = pushNotification(nextState, {
+    severity: 'info',
+    type: 'hardware',
+    code: 'notif.serverPartStripped',
+    params: { name: server.name, slot },
+  });
+
+  return { state: nextState, ok: true };
+}
+
 function moveServerToRack(
   state: GameState,
   serverId: string,
   targetFacilityId: FacilityId,
   targetRackId: string,
+  autoPlaceOnFloor?: boolean,
 ): ActionResult {
   const server = state.servers.find((s) => s.id === serverId);
   if (!server) {
@@ -240,8 +544,20 @@ function moveServerToRack(
     return { state, ok: false, errorCode: 'error.facilityLocked' };
   }
 
-  const targetRack = state.racks.find(
-    (r) => r.id === targetRackId && r.facilityId === targetFacilityId,
+  const requiredU = getServerRackUnits(server.spec);
+  let workingState = state;
+  let resolvedRackId = targetRackId;
+  if (autoPlaceOnFloor) {
+    const ensured = ensureFloorStandForServer(state, targetFacilityId, requiredU, server.rackId);
+    if (!ensured.ok || !ensured.rackId) {
+      return { state, ok: false, errorCode: ensured.errorCode ?? 'error.noFreeFloorTile' };
+    }
+    workingState = ensured.state;
+    resolvedRackId = ensured.rackId;
+  }
+
+  const targetRack = workingState.racks.find(
+    (r) => r.id === resolvedRackId && r.facilityId === targetFacilityId,
   );
   if (!targetRack) {
     return { state, ok: false, errorCode: 'error.invalidRack' };
@@ -251,8 +567,7 @@ function moveServerToRack(
     return { state, ok: true };
   }
 
-  const requiredU = getServerRackUnits(server.spec);
-  if (getRackUsedUnits(state, targetRack.id) + requiredU > targetRack.capacityU) {
+  if (getRackUsedUnits(workingState, targetRack.id) + requiredU > targetRack.capacityU) {
     return { state, ok: false, errorCode: 'error.noSpaceInRack' };
   }
 
@@ -260,13 +575,13 @@ function moveServerToRack(
   const oldRackId = server.rackId;
 
   let nextState: GameState = {
-    ...state,
-    servers: state.servers.map((s) =>
+    ...workingState,
+    servers: workingState.servers.map((s) =>
       s.id === serverId
         ? { ...s, facilityId: targetFacilityId, rackId: targetRack.id }
         : s,
     ),
-    racks: state.racks.map((r) => {
+    racks: workingState.racks.map((r) => {
       if (r.id === oldRackId) {
         return { ...r, serverIds: r.serverIds.filter((id) => id !== serverId) };
       }
@@ -436,6 +751,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         spec: action.spec,
         rackId: action.rackId,
         facilityId: action.facilityId,
+        autoPlaceOnFloor: action.autoPlaceOnFloor,
         templateId: null,
         saveAsTemplate: action.saveAsTemplate,
         templateName: action.templateName,
@@ -453,10 +769,26 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         spec: tpl.spec,
         rackId: action.rackId,
         facilityId: action.facilityId,
+        autoPlaceOnFloor: action.autoPlaceOnFloor,
         templateId: tpl.id,
         buyMissingParts: action.buyMissingParts,
       });
     }
+
+    case 'MODIFY_SERVER_PARTS':
+      return modifyServerParts(state, {
+        serverId: action.serverId,
+        nextSpec: action.nextSpec,
+        buyMissingParts: action.buyMissingParts,
+      });
+
+    case 'STRIP_SERVER_PART':
+      return stripServerPart(
+        state,
+        action.serverId,
+        action.slot,
+        action.sellDirectly,
+      );
 
     case 'SAVE_TEMPLATE': {
       const evalResult = evaluateServerBuild(action.spec);
@@ -488,8 +820,16 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         ok: true,
       };
 
-    case 'SELL_SERVER':
-      return sellServer(state, action.serverId);
+    case 'SELL_SERVER': {
+      const server = state.servers.find((s) => s.id === action.serverId);
+      const sellResult = sellServer(state, action.serverId);
+      if (!sellResult.ok) return sellResult;
+      const nextState =
+        server && sellResult.state.facilities[server.facilityId]?.unlocked
+          ? stepFacilityPhysics(sellResult.state, server.facilityId).state
+          : sellResult.state;
+      return { state: nextState, ok: true };
+    }
 
     case 'REPAIR_SERVER':
       return repairServer(state, action.serverId);
@@ -522,6 +862,22 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
 
     case 'REMOVE_OBJECT':
       return removeObject(state, action.facilityId, action.itemId);
+
+    case 'MOVE_OBJECT': {
+      const moveResult = moveObject(
+        state,
+        action.facilityId,
+        action.itemId,
+        action.gridX,
+        action.gridY,
+        action.rotation,
+      );
+      if (!moveResult.ok) return moveResult;
+      return {
+        state: stepFacilityPhysics(moveResult.state, action.facilityId).state,
+        ok: true,
+      };
+    }
 
     case 'ROTATE_OBJECT':
       return rotateObject(state, action.facilityId, action.itemId, action.rotation);
@@ -577,8 +933,38 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
       };
     }
 
+    case 'DISCARD_MODEL': {
+      const discardResult = discardModel(state, action.modelId);
+      if (!discardResult.ok) return discardResult;
+      return {
+        state: recalculateMarketShares(discardResult.state),
+        ok: true,
+      };
+    }
+
     case 'ACCEPT_CONTRACT':
       return acceptContract(state, action.offerId, action.modelId);
+
+    case 'REASSIGN_CONTRACT_MODEL':
+      return reassignContractModel(state, action.contractId, action.modelId);
+
+    case 'TAKE_LOAN':
+      return takeLoan(state, action.offerId);
+
+    case 'REPAY_LOAN_EARLY':
+      return repayLoanEarly(state, action.loanId);
+
+    case 'SET_TUTORIAL_COMPLETED':
+      return {
+        state: {
+          ...state,
+          flags: {
+            ...state.flags,
+            tutorialCompleted: Boolean(action.completed),
+          },
+        },
+        ok: true,
+      };
 
     case 'SET_COMPANY_NAME': {
       const trimmed = action.name.trim();
@@ -638,6 +1024,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         action.serverId,
         action.targetFacilityId,
         action.targetRackId,
+        action.autoPlaceOnFloor,
       );
 
     case 'DISASSEMBLE_SERVER':
