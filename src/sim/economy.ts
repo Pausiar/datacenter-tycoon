@@ -1,0 +1,439 @@
+import { getComponentById } from '@/data/components';
+import { getDatasetById } from '@/data/datasets';
+import { getFacilityDefById } from '@/data/facilities';
+import { SIM_CONSTANTS } from './contracts';
+import type { EconomyEngine } from './contracts';
+import { pushNotification, roundTo } from './notifications';
+import type { ActionResult, DailyFinanceRecord, FacilityId, GameState } from './types';
+
+function emptyDayAccumulator() {
+  return {
+    apiRevenueEur: 0,
+    contractsRevenueEur: 0,
+    hardwareSalesEur: 0,
+    electricityCostEur: 0,
+    maintenanceCostEur: 0,
+    rentCostEur: 0,
+    capexEur: 0,
+    kwhConsumed: 0,
+    pueSum: 0,
+    pueSamples: 0,
+  };
+}
+
+export function accumulateTickElectricity(state: GameState): GameState {
+  let totalPowerKw = 0;
+  let pueSum = 0;
+  let unlockedCount = 0;
+
+  for (const facId of Object.keys(state.facilities) as FacilityId[]) {
+    const facility = state.facilities[facId];
+    if (!facility.unlocked) continue;
+    totalPowerKw += facility.telemetry.totalPowerKw;
+    pueSum += facility.telemetry.pue;
+    unlockedCount += 1;
+  }
+
+  const kwh = totalPowerKw * (1 / SIM_CONSTANTS.TICKS_PER_HOUR);
+  const costEur = kwh * state.economy.electricityRateEurPerKwh;
+  const avgTickPue = unlockedCount > 0 ? pueSum / unlockedCount : 1.0;
+
+  return {
+    ...state,
+    economy: {
+      ...state.economy,
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        kwhConsumed: state.economy.dayAccumulator.kwhConsumed + kwh,
+        electricityCostEur: state.economy.dayAccumulator.electricityCostEur + costEur,
+        pueSum: state.economy.dayAccumulator.pueSum + avgTickPue,
+        pueSamples: state.economy.dayAccumulator.pueSamples + 1,
+      },
+    },
+  };
+}
+
+export function closeMonthEconomy(state: GameState): GameState {
+  let monthlyTotalEur = 0;
+
+  for (const facId of Object.keys(state.facilities) as FacilityId[]) {
+    const facility = state.facilities[facId];
+    if (!facility.unlocked) continue;
+    const def = getFacilityDefById(facId);
+    monthlyTotalEur += def.monthlyRentEur + def.monthlyConnectivityEur;
+
+    for (const upgradeId of facility.appliedUpgradeIds) {
+      const upg = def.powerUpgrades.find((u) => u.id === upgradeId);
+      if (upg?.extraMonthlyConnectivityEur) {
+        monthlyTotalEur += upg.extraMonthlyConnectivityEur;
+      }
+    }
+  }
+
+  monthlyTotalEur = roundTo(monthlyTotalEur, 2);
+
+  let nextState: GameState = {
+    ...state,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - monthlyTotalEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        rentCostEur: roundTo(state.economy.dayAccumulator.rentCostEur + monthlyTotalEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + monthlyTotalEur, 2),
+      daysSinceLastRent: 0,
+    },
+  };
+
+  nextState = pushNotification(nextState, {
+    severity: 'warning',
+    type: 'economy',
+    code: 'notif.monthlyRentPaid',
+    params: { amount: Math.round(monthlyTotalEur) },
+  });
+
+  return nextState;
+}
+
+export function closeDayEconomy(state: GameState): GameState {
+  const acc = state.economy.dayAccumulator;
+
+  const activeHardwareValueEur = state.servers
+    .filter((s) => s.status !== 'faulted')
+    .reduce((sum, s) => sum + s.stats.buildCostEur, 0);
+  const dailyAutoMaintenanceEur = roundTo(
+    activeHardwareValueEur * state.economy.maintenanceDailyRate,
+    2,
+  );
+
+  const apiRevenueEur = roundTo(acc.apiRevenueEur, 2);
+  const contractsRevenueEur = roundTo(acc.contractsRevenueEur, 2);
+  const hardwareSalesEur = roundTo(acc.hardwareSalesEur, 2);
+  const electricityCostEur = roundTo(acc.electricityCostEur, 2);
+  const maintenanceCostEur = roundTo(acc.maintenanceCostEur + dailyAutoMaintenanceEur, 2);
+  const rentCostEur = roundTo(acc.rentCostEur, 2);
+  const capexEur = roundTo(acc.capexEur, 2);
+  const kwhConsumed = roundTo(acc.kwhConsumed, 2);
+  const avgPue = acc.pueSamples > 0 ? roundTo(acc.pueSum / acc.pueSamples, 3) : 1.0;
+
+  const operatingRevenue = apiRevenueEur + contractsRevenueEur;
+  const operatingExpense = electricityCostEur + dailyAutoMaintenanceEur;
+  const balanceEur = roundTo(
+    state.economy.balanceEur + operatingRevenue - operatingExpense,
+    2,
+  );
+
+  const netProfitEur = roundTo(
+    operatingRevenue - electricityCostEur - maintenanceCostEur - rentCostEur,
+    2,
+  );
+
+  const record: DailyFinanceRecord = {
+    day: state.clock.day,
+    cashEndEur: balanceEur,
+    apiRevenueEur,
+    contractsRevenueEur,
+    hardwareSalesEur,
+    electricityCostEur,
+    maintenanceCostEur,
+    rentCostEur,
+    capexEur,
+    netProfitEur,
+    kwhConsumed,
+    avgPue,
+    playerMarketSharePct: state.playerMarketSharePct,
+  };
+
+  const financeHistory = [...state.economy.financeHistory, record].slice(
+    -SIM_CONSTANTS.MAX_FINANCE_HISTORY_DAYS,
+  );
+
+  const wasCrisis = state.flags.liquidityCrisisActive;
+  const isCrisis = balanceEur < state.economy.bankruptcyWarningThresholdEur;
+
+  let nextState: GameState = {
+    ...state,
+    economy: {
+      ...state.economy,
+      balanceEur,
+      dayAccumulator: emptyDayAccumulator(),
+      lastDaySummary: record,
+      financeHistory,
+      lifetimeRevenueEur: roundTo(state.economy.lifetimeRevenueEur + operatingRevenue, 2),
+      lifetimeExpensesEur: roundTo(
+        state.economy.lifetimeExpensesEur + operatingExpense,
+        2,
+      ),
+      daysSinceLastRent: state.economy.daysSinceLastRent + 1,
+    },
+    flags: {
+      ...state.flags,
+      liquidityCrisisActive: isCrisis,
+    },
+  };
+
+  if (isCrisis && !wasCrisis) {
+    nextState = pushNotification(nextState, {
+      severity: 'danger',
+      type: 'economy',
+      code: 'notif.liquidityCrisis',
+      params: { balance: Math.round(balanceEur) },
+    });
+  }
+
+  return nextState;
+}
+
+export function buyComponent(
+  state: GameState,
+  componentId: string,
+  quantity: number,
+): ActionResult {
+  const comp = getComponentById(componentId);
+  const qty = Math.floor(quantity);
+  if (!comp || !Number.isFinite(qty) || qty <= 0) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  const totalCost = roundTo(comp.priceEur * qty, 2);
+  if (state.economy.balanceEur < totalCost) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  return {
+    state: {
+      ...state,
+      inventory: {
+        ...state.inventory,
+        [componentId]: (state.inventory[componentId] ?? 0) + qty,
+      },
+      economy: {
+        ...state.economy,
+        balanceEur: roundTo(state.economy.balanceEur - totalCost, 2),
+        dayAccumulator: {
+          ...state.economy.dayAccumulator,
+          capexEur: roundTo(state.economy.dayAccumulator.capexEur + totalCost, 2),
+        },
+        lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + totalCost, 2),
+      },
+    },
+    ok: true,
+  };
+}
+
+export function sellComponent(
+  state: GameState,
+  componentId: string,
+  quantity: number,
+): ActionResult {
+  const comp = getComponentById(componentId);
+  const qty = Math.floor(quantity);
+  if (!comp || !Number.isFinite(qty) || qty <= 0) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  const owned = state.inventory[componentId] ?? 0;
+  if (owned < qty) {
+    return { state, ok: false, errorCode: 'error.insufficientInventory' };
+  }
+
+  const saleEur = roundTo(comp.priceEur * qty * state.economy.hardwareResaleFactor, 2);
+  const nextQty = owned - qty;
+  const nextInventory = { ...state.inventory };
+  if (nextQty > 0) {
+    nextInventory[componentId] = nextQty;
+  } else {
+    delete nextInventory[componentId];
+  }
+
+  return {
+    state: {
+      ...state,
+      inventory: nextInventory,
+      economy: {
+        ...state.economy,
+        balanceEur: roundTo(state.economy.balanceEur + saleEur, 2),
+        dayAccumulator: {
+          ...state.economy.dayAccumulator,
+          hardwareSalesEur: roundTo(state.economy.dayAccumulator.hardwareSalesEur + saleEur, 2),
+        },
+        lifetimeRevenueEur: roundTo(state.economy.lifetimeRevenueEur + saleEur, 2),
+      },
+    },
+    ok: true,
+  };
+}
+
+export function sellServer(state: GameState, serverId: string): ActionResult {
+  const server = state.servers.find((s) => s.id === serverId);
+  if (!server) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  const saleEur = roundTo(server.stats.buildCostEur * state.economy.hardwareResaleFactor, 2);
+
+  return {
+    state: {
+      ...state,
+      servers: state.servers.filter((s) => s.id !== serverId),
+      racks: state.racks.map((r) =>
+        r.id === server.rackId
+          ? { ...r, serverIds: r.serverIds.filter((id) => id !== serverId) }
+          : r,
+      ),
+      models: state.models.map((m) => ({
+        ...m,
+        assignedTrainingServerIds: m.assignedTrainingServerIds.filter((id) => id !== serverId),
+        assignedInferenceServerIds: m.assignedInferenceServerIds.filter((id) => id !== serverId),
+      })),
+      economy: {
+        ...state.economy,
+        balanceEur: roundTo(state.economy.balanceEur + saleEur, 2),
+        dayAccumulator: {
+          ...state.economy.dayAccumulator,
+          hardwareSalesEur: roundTo(state.economy.dayAccumulator.hardwareSalesEur + saleEur, 2),
+        },
+        lifetimeRevenueEur: roundTo(state.economy.lifetimeRevenueEur + saleEur, 2),
+      },
+    },
+    ok: true,
+  };
+}
+
+export function buyDataset(state: GameState, datasetId: string): ActionResult {
+  const dataset = getDatasetById(datasetId);
+  if (!dataset) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  if (state.ownedDatasetIds.includes(datasetId)) {
+    return { state, ok: false, errorCode: 'error.alreadyOwned' };
+  }
+
+  if (state.economy.balanceEur < dataset.priceEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  return {
+    state: {
+      ...state,
+      ownedDatasetIds: [...state.ownedDatasetIds, datasetId],
+      economy: {
+        ...state.economy,
+        balanceEur: roundTo(state.economy.balanceEur - dataset.priceEur, 2),
+        dayAccumulator: {
+          ...state.economy.dayAccumulator,
+          capexEur: roundTo(state.economy.dayAccumulator.capexEur + dataset.priceEur, 2),
+        },
+        lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + dataset.priceEur, 2),
+      },
+    },
+    ok: true,
+  };
+}
+
+export function upgradeFacilityPower(
+  state: GameState,
+  facilityId: FacilityId,
+  upgradeId: string,
+): ActionResult {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { state, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  const def = getFacilityDefById(facilityId);
+  const upgrade = def.powerUpgrades.find((u) => u.id === upgradeId);
+  if (!upgrade) {
+    return { state, ok: false, errorCode: 'error.invalidComponent' };
+  }
+
+  if (facility.appliedUpgradeIds.includes(upgradeId)) {
+    return { state, ok: false, errorCode: 'error.alreadyOwned' };
+  }
+
+  if (state.economy.balanceEur < upgrade.costEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  return {
+    state: {
+      ...state,
+      facilities: {
+        ...state.facilities,
+        [facilityId]: {
+          ...facility,
+          maxPowerKw: Math.max(facility.maxPowerKw, upgrade.targetMaxPowerKw),
+          appliedUpgradeIds: [...facility.appliedUpgradeIds, upgradeId],
+        },
+      },
+      economy: {
+        ...state.economy,
+        balanceEur: roundTo(state.economy.balanceEur - upgrade.costEur, 2),
+        dayAccumulator: {
+          ...state.economy.dayAccumulator,
+          capexEur: roundTo(state.economy.dayAccumulator.capexEur + upgrade.costEur, 2),
+        },
+        lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + upgrade.costEur, 2),
+      },
+    },
+    ok: true,
+  };
+}
+
+export function buyFacility(state: GameState, facilityId: FacilityId): ActionResult {
+  const facility = state.facilities[facilityId];
+  if (!facility) {
+    return { state, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  if (facility.unlocked) {
+    return { state, ok: false, errorCode: 'error.alreadyOwned' };
+  }
+
+  const def = getFacilityDefById(facilityId);
+  if (state.economy.balanceEur < def.purchaseCostEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  let nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [facilityId]: {
+        ...facility,
+        unlocked: true,
+        purchasedAtDay: state.clock.day,
+      },
+    },
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - def.purchaseCostEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        capexEur: roundTo(state.economy.dayAccumulator.capexEur + def.purchaseCostEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + def.purchaseCostEur, 2),
+    },
+    flags: {
+      ...state.flags,
+      secondFacilityUnlocked: facilityId === 'nave-b1' ? true : state.flags.secondFacilityUnlocked,
+    },
+  };
+
+  nextState = pushNotification(nextState, {
+    severity: 'success',
+    type: 'facility',
+    code: 'notif.facilityUnlocked',
+    params: { facility: facilityId },
+  });
+
+  return { state: nextState, ok: true };
+}
+
+export const economyEngine: EconomyEngine = {
+  accumulateTickElectricity,
+  closeDayEconomy,
+  closeMonthEconomy,
+};

@@ -1,0 +1,477 @@
+import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
+import { getRackUsedUnits, getServerRackUnits } from './cluster';
+import type { GridEngine, GridPlacementCheck } from './contracts';
+import { roundTo } from './notifications';
+import type {
+  ActionResult,
+  FacilityId,
+  GameState,
+  GridItem,
+  GridRotation,
+  PlaceableObjectType,
+  RackInstance,
+  RackObjectType,
+} from './types';
+
+export function getEffectiveFootprint(
+  width: number,
+  height: number,
+  rotation: GridRotation = 0,
+): { width: number; height: number } {
+  if (rotation === 90 || rotation === 270) {
+    return { width: height, height: width };
+  }
+  return { width, height };
+}
+
+export function isWallAdjacent(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  gridWidth: number,
+  gridHeight: number,
+): boolean {
+  return x === 0 || y === 0 || x + width === gridWidth || y + height === gridHeight;
+}
+
+function rectsOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+): boolean {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function checkTileFootprint(
+  state: GameState,
+  facilityId: FacilityId,
+  gridX: number,
+  gridY: number,
+  width: number,
+  height: number,
+  rotation: GridRotation,
+  wallMounted: boolean,
+  ignoreItemId?: string,
+): GridPlacementCheck {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { ok: false, reasonCode: 'error.facilityLocked' };
+  }
+
+  if (!Number.isInteger(gridX) || !Number.isInteger(gridY)) {
+    return { ok: false, reasonCode: 'error.outOfBounds' };
+  }
+
+  const facDef = getFacilityDefById(facilityId);
+  const fp = getEffectiveFootprint(width, height, rotation);
+
+  if (
+    gridX < 0 ||
+    gridY < 0 ||
+    gridX + fp.width > facDef.gridWidth ||
+    gridY + fp.height > facDef.gridHeight
+  ) {
+    return { ok: false, reasonCode: 'error.outOfBounds' };
+  }
+
+  if (
+    wallMounted &&
+    !isWallAdjacent(gridX, gridY, fp.width, fp.height, facDef.gridWidth, facDef.gridHeight)
+  ) {
+    return { ok: false, reasonCode: 'error.wallRequired' };
+  }
+
+  for (const blocked of facDef.blockedTiles) {
+    if (rectsOverlap(gridX, gridY, fp.width, fp.height, blocked.x, blocked.y, 1, 1)) {
+      return { ok: false, reasonCode: 'error.tileBlocked' };
+    }
+  }
+
+  for (const existing of facility.gridItems) {
+    if (ignoreItemId && existing.id === ignoreItemId) continue;
+    const efp = getEffectiveFootprint(existing.width, existing.height, existing.rotation);
+    if (rectsOverlap(gridX, gridY, fp.width, fp.height, existing.gridX, existing.gridY, efp.width, efp.height)) {
+      return { ok: false, reasonCode: 'error.tileOccupied' };
+    }
+  }
+
+  return { ok: true };
+}
+
+export function canPlaceObject(
+  state: GameState,
+  facilityId: FacilityId,
+  objectType: PlaceableObjectType,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation = 0,
+): GridPlacementCheck {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { ok: false, reasonCode: 'error.facilityLocked' };
+  }
+
+  const def = getPlaceableById(objectType);
+  if (!def || !def.allowedFacilityIds.includes(facilityId)) {
+    return { ok: false, reasonCode: 'error.objectNotAllowed' };
+  }
+
+  return checkTileFootprint(
+    state,
+    facilityId,
+    gridX,
+    gridY,
+    def.width,
+    def.height,
+    rotation,
+    def.wallMounted,
+  );
+}
+
+export function placeObject(
+  state: GameState,
+  facilityId: FacilityId,
+  objectType: PlaceableObjectType,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation = 0,
+): ActionResult {
+  const check = canPlaceObject(state, facilityId, objectType, gridX, gridY, rotation);
+  if (!check.ok) {
+    return { state, ok: false, errorCode: check.reasonCode ?? 'error.objectNotAllowed' };
+  }
+
+  const def = getPlaceableById(objectType)!;
+  if (state.economy.balanceEur < def.priceEur) {
+    return { state, ok: false, errorCode: 'error.insufficientFunds' };
+  }
+
+  const itemId = `item_${state.nextIds.gridItem}`;
+  let rackId: string | undefined;
+  let nextRackCounter = state.nextIds.rack;
+  let nextRacks = state.racks;
+
+  if (def.category === 'rack') {
+    rackId = `rack_${state.nextIds.rack}`;
+    const rackLabelPrefix =
+      objectType === 'workbench_rack'
+        ? 'Banco'
+        : objectType === 'rack_12u'
+          ? 'Rack 12U'
+          : 'Rack 24U';
+    const newRack: RackInstance = {
+      id: rackId,
+      facilityId,
+      objectType: objectType as RackObjectType,
+      label: `${rackLabelPrefix} #${state.nextIds.rack}`,
+      gridX,
+      gridY,
+      capacityU: def.capacityU ?? 12,
+      serverIds: [],
+    };
+    nextRacks = [...state.racks, newRack];
+    nextRackCounter += 1;
+  }
+
+  const newItem: GridItem = {
+    id: itemId,
+    facilityId,
+    objectType,
+    gridX,
+    gridY,
+    width: def.width,
+    height: def.height,
+    rotation,
+    wallMounted: def.wallMounted,
+    fixed: false,
+    ...(rackId ? { rackId } : {}),
+  };
+
+  const facility = state.facilities[facilityId];
+  const nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [facilityId]: {
+        ...facility,
+        gridItems: [...facility.gridItems, newItem],
+      },
+    },
+    racks: nextRacks,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - def.priceEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        capexEur: roundTo(state.economy.dayAccumulator.capexEur + def.priceEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + def.priceEur, 2),
+    },
+    nextIds: {
+      ...state.nextIds,
+      gridItem: state.nextIds.gridItem + 1,
+      rack: nextRackCounter,
+    },
+  };
+
+  return { state: nextState, ok: true };
+}
+
+export function removeObject(
+  state: GameState,
+  facilityId: FacilityId,
+  itemId: string,
+): ActionResult {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { state, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  const item = facility.gridItems.find((g) => g.id === itemId);
+  if (!item) {
+    return { state, ok: false, errorCode: 'error.objectNotAllowed' };
+  }
+
+  if (item.fixed) {
+    return { state, ok: false, errorCode: 'error.objectFixed' };
+  }
+
+  let nextRacks = state.racks;
+  if (item.rackId) {
+    const rack = state.racks.find((r) => r.id === item.rackId);
+    if (rack && rack.serverIds.length > 0) {
+      return { state, ok: false, errorCode: 'error.rackNotEmpty' };
+    }
+    nextRacks = state.racks.filter((r) => r.id !== item.rackId);
+  }
+
+  const def = getPlaceableById(item.objectType as PlaceableObjectType);
+  const refundEur = def
+    ? roundTo(def.priceEur * state.economy.hardwareResaleFactor, 2)
+    : 0;
+
+  const nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [facilityId]: {
+        ...facility,
+        gridItems: facility.gridItems.filter((g) => g.id !== itemId),
+      },
+    },
+    racks: nextRacks,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur + refundEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        hardwareSalesEur: roundTo(state.economy.dayAccumulator.hardwareSalesEur + refundEur, 2),
+      },
+      lifetimeRevenueEur: roundTo(state.economy.lifetimeRevenueEur + refundEur, 2),
+    },
+  };
+
+  return { state: nextState, ok: true };
+}
+
+export function rotateObject(
+  state: GameState,
+  facilityId: FacilityId,
+  itemId: string,
+  rotation: GridRotation,
+): ActionResult {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { state, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  const item = facility.gridItems.find((g) => g.id === itemId);
+  if (!item) {
+    return { state, ok: false, errorCode: 'error.objectNotAllowed' };
+  }
+
+  if (item.fixed) {
+    return { state, ok: false, errorCode: 'error.objectFixed' };
+  }
+
+  const check = checkTileFootprint(
+    state,
+    facilityId,
+    item.gridX,
+    item.gridY,
+    item.width,
+    item.height,
+    rotation,
+    item.wallMounted,
+    item.id,
+  );
+  if (!check.ok) {
+    return { state, ok: false, errorCode: check.reasonCode ?? 'error.tileOccupied' };
+  }
+
+  const nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [facilityId]: {
+        ...facility,
+        gridItems: facility.gridItems.map((g) =>
+          g.id === itemId ? { ...g, rotation } : g,
+        ),
+      },
+    },
+  };
+
+  return { state: nextState, ok: true };
+}
+
+export function moveObject(
+  state: GameState,
+  facilityId: FacilityId,
+  itemId: string,
+  gridX: number,
+  gridY: number,
+  rotation?: GridRotation,
+): ActionResult {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) {
+    return { state, ok: false, errorCode: 'error.facilityLocked' };
+  }
+
+  const item = facility.gridItems.find((g) => g.id === itemId);
+  if (!item) {
+    return { state, ok: false, errorCode: 'error.objectNotAllowed' };
+  }
+
+  if (item.fixed) {
+    return { state, ok: false, errorCode: 'error.objectFixed' };
+  }
+
+  const targetRotation = rotation ?? item.rotation;
+  const check = checkTileFootprint(
+    state,
+    facilityId,
+    gridX,
+    gridY,
+    item.width,
+    item.height,
+    targetRotation,
+    item.wallMounted,
+    item.id,
+  );
+  if (!check.ok) {
+    return { state, ok: false, errorCode: check.reasonCode ?? 'error.tileOccupied' };
+  }
+
+  const nextRacks = item.rackId
+    ? state.racks.map((r) => (r.id === item.rackId ? { ...r, gridX, gridY } : r))
+    : state.racks;
+
+  const nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [facilityId]: {
+        ...facility,
+        gridItems: facility.gridItems.map((g) =>
+          g.id === itemId ? { ...g, gridX, gridY, rotation: targetRotation } : g,
+        ),
+      },
+    },
+    racks: nextRacks,
+  };
+
+  return { state: nextState, ok: true };
+}
+
+export function canRackFitServer(
+  state: GameState,
+  rackId: string,
+  facilityId: FacilityId,
+  requiredUnits: number,
+): boolean {
+  const facility = state.facilities[facilityId];
+  if (!facility || !facility.unlocked) return false;
+  const rack = state.racks.find((r) => r.id === rackId && r.facilityId === facilityId);
+  if (!rack) return false;
+  return getRackUsedUnits(state, rackId) + requiredUnits <= rack.capacityU;
+}
+
+export function mountServerToRack(
+  state: GameState,
+  serverId: string,
+  rackId: string,
+): ActionResult {
+  const server = state.servers.find((s) => s.id === serverId);
+  const rack = state.racks.find((r) => r.id === rackId);
+  if (!server || !rack) {
+    return { state, ok: false, errorCode: 'error.invalidRack' };
+  }
+
+  if (server.rackId === rackId) {
+    return { state, ok: true };
+  }
+
+  const requiredUnits = getServerRackUnits(server.spec);
+  if (!canRackFitServer(state, rackId, rack.facilityId, requiredUnits)) {
+    return { state, ok: false, errorCode: 'error.invalidRack' };
+  }
+
+  const oldRackId = server.rackId;
+  const nextRacks = state.racks.map((r) => {
+    if (r.id === oldRackId) {
+      return { ...r, serverIds: r.serverIds.filter((id) => id !== serverId) };
+    }
+    if (r.id === rackId) {
+      return { ...r, serverIds: [...r.serverIds, serverId] };
+    }
+    return r;
+  });
+
+  const nextServers = state.servers.map((s) =>
+    s.id === serverId ? { ...s, rackId, facilityId: rack.facilityId } : s,
+  );
+
+  return {
+    state: {
+      ...state,
+      racks: nextRacks,
+      servers: nextServers,
+    },
+    ok: true,
+  };
+}
+
+export function unmountServerFromRack(state: GameState, serverId: string): ActionResult {
+  const server = state.servers.find((s) => s.id === serverId);
+  if (!server) {
+    return { state, ok: false, errorCode: 'error.invalidRack' };
+  }
+
+  const nextRacks = state.racks.map((r) =>
+    r.id === server.rackId
+      ? { ...r, serverIds: r.serverIds.filter((id) => id !== serverId) }
+      : r,
+  );
+
+  return {
+    state: {
+      ...state,
+      racks: nextRacks,
+    },
+    ok: true,
+  };
+}
+
+export const gridEngine: GridEngine = {
+  canPlaceObject,
+  placeObject,
+  removeObject,
+  rotateObject,
+};
