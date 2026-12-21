@@ -5,45 +5,60 @@ import type {
   ServerBuildSpec,
   ServerComputedStats,
 } from '@/sim/types';
+import {
+  DEFAULT_ZOOM,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  TILE_H,
+  TILE_W,
+  centerCameraOnFacility,
+  clampCamera,
+  clampZoom,
+  getDevicePixelRatio,
+  getFacilityWorldBounds,
+  getRotatedFootprint,
+  getTileDiamond,
+  isInFacilityBounds,
+  screenToTile,
+  snapPixel,
+  tileToScreen,
+  tileTopToScreen,
+  zoomAtPoint,
+  type CameraState,
+  type ScreenPoint,
+  type TileCoord,
+  type TileDiamond,
+} from './isoMath';
+import { PALETTE, SHADES, hexToRgba, mixHex } from './palette';
 
-export const TILE_W = 64;
-export const TILE_H = 32;
+export {
+  TILE_W,
+  TILE_H,
+  MIN_ZOOM,
+  MAX_ZOOM,
+  DEFAULT_ZOOM,
+  PALETTE,
+  SHADES,
+  hexToRgba,
+  mixHex,
+  snapPixel,
+  getDevicePixelRatio,
+  clampZoom,
+  tileTopToScreen,
+  tileToScreen,
+  screenToTile,
+  getTileDiamond,
+  getRotatedFootprint,
+  getFacilityWorldBounds,
+  isInFacilityBounds,
+  clampCamera,
+  zoomAtPoint,
+  centerCameraOnFacility,
+};
 
-export const PALETTE = {
-  bg: '#0B1020',
-  surface: '#131B2E',
-  border: '#25324D',
-  active: '#1E2B48',
-  money: '#22C55E',
-  ai: '#A855F7',
-  compute: '#06B6D4',
-  energy: '#F59E0B',
-  danger: '#EF4444',
-  text: '#F8FAFC',
-  muted: '#94A3B8',
-  garageBrickLight: '#7C3F2C',
-  garageBrickDark: '#5A2C1E',
-  garageFloor: '#6D6A75',
-  garageLamp: '#FBBF24',
-  industrialWall: '#2B364E',
-  industrialFloor: '#1D273B',
-  pipeHot: '#DC2626',
-  pipeCold: '#0EA5E9',
-  powerTray: '#EAB308',
-} as const;
+export type { CameraState, TileCoord, ScreenPoint, TileDiamond };
 
 export type RenderOverlayMode = 'none' | 'build' | 'thermal';
-
-export interface CameraState {
-  offsetX: number;
-  offsetY: number;
-  zoom: number;
-}
-
-export interface TileCoord {
-  x: number;
-  y: number;
-}
 
 export interface BuildPreviewState {
   objectType: PlaceableObjectType;
@@ -112,3 +127,24 @@ export interface ServerCutawayCanvasProps {
   activeSlot?: keyof ServerBuildSpec | null;
   className?: string;
 }
+
+export { CanvasRenderer, type ExtendedRenderFrameOptions } from './CanvasRenderer';
+export { IsoViewport, type ExtendedIsoViewportProps } from './IsoViewport';
+export {
+  ServerCutawayCanvas,
+  type ExtendedServerCutawayCanvasProps,
+} from './ServerCutawayCanvas';
+export {
+  SpriteCache,
+  sharedSpriteCache,
+  type CachedSprite,
+  type FloorTileKey,
+  type PropSpriteKey,
+} from './sprites';
+export {
+  renderRackServersAndLeds,
+  renderHvacAnimations,
+  renderThermalParticles,
+  renderWarningBadge,
+  renderTechnicianCharacter,
+} from './effects';

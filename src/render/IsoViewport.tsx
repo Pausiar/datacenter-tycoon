@@ -1,0 +1,430 @@
+import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react';
+import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
+import type { GameState, GridRotation, PlaceableObjectType } from '@/sim/types';
+import { CanvasRenderer } from './CanvasRenderer';
+import {
+  centerCameraOnFacility,
+  clampCamera,
+  getDevicePixelRatio,
+  getRotatedFootprint,
+  zoomAtPoint,
+  type CameraState,
+  type TileCoord,
+} from './isoMath';
+import type { BuildPreviewState, IsoViewportProps } from './index';
+
+export interface ExtendedIsoViewportProps extends IsoViewportProps {
+  showPowerOverlay?: boolean;
+  onContextMenuTile?: (tile: TileCoord | null, screenPos: { x: number; y: number }) => void;
+  onEscape?: () => void;
+  onCameraChange?: (camera: CameraState) => void;
+  className?: string;
+}
+
+const DRAG_THRESHOLD_PX = 5;
+
+function checkPlacementValidLocal(
+  state: GameState,
+  objectType: PlaceableObjectType,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation,
+): boolean {
+  const facilityId = state.activeFacilityId;
+  const def = getFacilityDefById(facilityId);
+  const objDef = getPlaceableById(objectType);
+  if (!objDef) return false;
+  if (!objDef.allowedFacilityIds.includes(facilityId)) return false;
+  if (state.economy.balanceEur < objDef.priceEur) return false;
+
+  const fp = getRotatedFootprint(objDef.width, objDef.height, rotation);
+  if (
+    gridX < 0 ||
+    gridY < 0 ||
+    gridX + fp.w > def.gridWidth ||
+    gridY + fp.h > def.gridHeight
+  ) {
+    return false;
+  }
+
+  // Wall-mounted units must touch back walls (x === 0 or y === 0)
+  if (objDef.wallMounted && gridX !== 0 && gridY !== 0) {
+    return false;
+  }
+
+  const facility = state.facilities[facilityId];
+  const blocked = new Set(def.blockedTiles.map((b) => `${b.x},${b.y}`));
+  const occupied = new Set<string>();
+  for (const item of facility.gridItems) {
+    if (objDef.wallMounted && !item.wallMounted) continue;
+    if (!objDef.wallMounted && item.wallMounted) continue;
+    const itemFp = getRotatedFootprint(item.width, item.height, item.rotation);
+    for (let dx = 0; dx < itemFp.w; dx++) {
+      for (let dy = 0; dy < itemFp.h; dy++) {
+        occupied.add(`${item.gridX + dx},${item.gridY + dy}`);
+      }
+    }
+  }
+
+  for (let dx = 0; dx < fp.w; dx++) {
+    for (let dy = 0; dy < fp.h; dy++) {
+      const key = `${gridX + dx},${gridY + dy}`;
+      if (!objDef.wallMounted && blocked.has(key)) return false;
+      if (occupied.has(key)) return false;
+    }
+  }
+
+  return true;
+}
+
+export function IsoViewport({
+  state,
+  overlayMode,
+  selectedItemId,
+  buildObjectType,
+  buildRotation,
+  demolishMode,
+  onTileClick,
+  onItemSelect,
+  onHoverTileChange,
+  showPowerOverlay = false,
+  onContextMenuTile,
+  onEscape,
+  onCameraChange,
+  className = '',
+}: ExtendedIsoViewportProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<CanvasRenderer | null>(null);
+  const sizeRef = useRef({ width: 1280, height: 720 });
+
+  const cameraRef = useRef<CameraState>(
+    centerCameraOnFacility(1280, 720, state.activeFacilityId),
+  );
+  const hoveredTileRef = useRef<TileCoord | null>(null);
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    button: number;
+    startX: number;
+    startY: number;
+    origOffsetX: number;
+    origOffsetY: number;
+  }>({
+    active: false,
+    moved: false,
+    button: 0,
+    startX: 0,
+    startY: 0,
+    origOffsetX: 0,
+    origOffsetY: 0,
+  });
+
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Keep latest reactive props in refs for the 60fps RAF loop without re-subscribing
+  const latestRef = useRef({
+    state,
+    overlayMode,
+    selectedItemId,
+    buildObjectType,
+    buildRotation,
+    demolishMode,
+    showPowerOverlay,
+    onTileClick,
+    onItemSelect,
+    onHoverTileChange,
+    onContextMenuTile,
+    onEscape,
+    onCameraChange,
+  });
+  latestRef.current = {
+    state,
+    overlayMode,
+    selectedItemId,
+    buildObjectType,
+    buildRotation,
+    demolishMode,
+    showPowerOverlay,
+    onTileClick,
+    onItemSelect,
+    onHoverTileChange,
+    onContextMenuTile,
+    onEscape,
+    onCameraChange,
+  };
+
+  // Re-center camera cleanly when switching facility
+  const prevFacilityRef = useRef(state.activeFacilityId);
+  useEffect(() => {
+    if (prevFacilityRef.current !== state.activeFacilityId) {
+      prevFacilityRef.current = state.activeFacilityId;
+      const { width, height } = sizeRef.current;
+      cameraRef.current = centerCameraOnFacility(width, height, state.activeFacilityId);
+      latestRef.current.onCameraChange?.(cameraRef.current);
+    }
+  }, [state.activeFacilityId]);
+
+  // Attach renderer, observe resize, run animation loop, and bind Escape handler
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const renderer = new CanvasRenderer();
+    rendererRef.current = renderer;
+    renderer.attach(canvas);
+
+    const applySize = (w: number, h: number, recenter: boolean) => {
+      if (w <= 0 || h <= 0) return;
+      sizeRef.current = { width: w, height: h };
+      renderer.resize(w, h, getDevicePixelRatio());
+      const def = getFacilityDefById(latestRef.current.state.activeFacilityId);
+      if (recenter) {
+        cameraRef.current = centerCameraOnFacility(w, h, latestRef.current.state.activeFacilityId);
+      } else {
+        cameraRef.current = clampCamera(
+          cameraRef.current,
+          w,
+          h,
+          def.gridWidth,
+          def.gridHeight,
+        );
+      }
+      latestRef.current.onCameraChange?.(cameraRef.current);
+    };
+
+    const rect = container.getBoundingClientRect();
+    applySize(rect.width || 1280, rect.height || 720, true);
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      applySize(entry.contentRect.width, entry.contentRect.height, false);
+    });
+    ro.observe(container);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        latestRef.current.onEscape?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    let rafId = 0;
+    const loop = (timeMs: number) => {
+      const latest = latestRef.current;
+      const hovered = hoveredTileRef.current;
+      let buildPreview: BuildPreviewState | null = null;
+      if (latest.buildObjectType && hovered && !latest.demolishMode) {
+        buildPreview = {
+          objectType: latest.buildObjectType,
+          gridX: hovered.x,
+          gridY: hovered.y,
+          rotation: latest.buildRotation,
+          valid: checkPlacementValidLocal(
+            latest.state,
+            latest.buildObjectType,
+            hovered.x,
+            hovered.y,
+            latest.buildRotation,
+          ),
+        };
+      }
+
+      renderer.render({
+        state: latest.state,
+        camera: cameraRef.current,
+        overlayMode: latest.overlayMode,
+        hoveredTile: hovered,
+        selectedItemId: latest.selectedItemId,
+        buildPreview,
+        timeMs,
+        showPowerOverlay: latest.showPowerOverlay,
+      });
+
+      rafId = window.requestAnimationFrame(loop);
+    };
+    rafId = window.requestAnimationFrame(loop);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+      ro.disconnect();
+      renderer.detach();
+      rendererRef.current = null;
+    };
+  }, []);
+
+  const getLocalCoords = (e: MouseEvent<HTMLCanvasElement>): { x: number; y: number } => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const handleMouseDown = (e: MouseEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return;
+    dragRef.current = {
+      active: true,
+      moved: false,
+      button: e.button,
+      startX: e.clientX,
+      startY: e.clientY,
+      origOffsetX: cameraRef.current.offsetX,
+      origOffsetY: cameraRef.current.offsetY,
+    };
+    setIsDragging(false);
+  };
+
+  const handleMouseMove = (e: MouseEvent<HTMLCanvasElement>) => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+
+    const drag = dragRef.current;
+    if (drag.active) {
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+        drag.moved = true;
+        setIsDragging(true);
+      }
+      if (drag.moved) {
+        const def = getFacilityDefById(latestRef.current.state.activeFacilityId);
+        cameraRef.current = clampCamera(
+          {
+            ...cameraRef.current,
+            offsetX: drag.origOffsetX + dx,
+            offsetY: drag.origOffsetY + dy,
+          },
+          sizeRef.current.width,
+          sizeRef.current.height,
+          def.gridWidth,
+          def.gridHeight,
+        );
+        latestRef.current.onCameraChange?.(cameraRef.current);
+        return;
+      }
+    }
+
+    const pt = getLocalCoords(e);
+    const hit = renderer.screenToTile(
+      pt.x,
+      pt.y,
+      cameraRef.current,
+      latestRef.current.state.activeFacilityId,
+    );
+    const prev = hoveredTileRef.current;
+    if (hit?.x !== prev?.x || hit?.y !== prev?.y) {
+      hoveredTileRef.current = hit;
+      latestRef.current.onHoverTileChange?.(hit);
+    }
+  };
+
+  const handleMouseUp = (e: MouseEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    const wasClick = drag.active && !drag.moved && e.button === 0;
+    drag.active = false;
+    drag.moved = false;
+    setIsDragging(false);
+
+    if (!wasClick || !rendererRef.current) return;
+
+    const pt = getLocalCoords(e);
+    const latest = latestRef.current;
+    const hit = rendererRef.current.hitTest(pt.x, pt.y, latest.state, cameraRef.current);
+
+    if (latest.buildObjectType && !latest.demolishMode) {
+      if (hit.tile) {
+        latest.onTileClick?.(hit.tile);
+      }
+      return;
+    }
+
+    if (latest.demolishMode) {
+      if (hit.itemId) {
+        latest.onItemSelect?.(hit.itemId, hit.rackId);
+      } else if (hit.tile) {
+        latest.onTileClick?.(hit.tile);
+      }
+      return;
+    }
+
+    if (hit.itemId) {
+      latest.onItemSelect?.(hit.itemId, hit.rackId);
+    } else {
+      latest.onItemSelect?.(null, null);
+      if (hit.tile) {
+        latest.onTileClick?.(hit.tile);
+      }
+    }
+  };
+
+  const handleMouseLeave = () => {
+    dragRef.current.active = false;
+    dragRef.current.moved = false;
+    setIsDragging(false);
+    if (hoveredTileRef.current !== null) {
+      hoveredTileRef.current = null;
+      latestRef.current.onHoverTileChange?.(null);
+    }
+  };
+
+  const handleWheel = (e: WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const pt = getLocalCoords(e);
+    const def = getFacilityDefById(latestRef.current.state.activeFacilityId);
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const nextZoom = cameraRef.current.zoom * factor;
+    cameraRef.current = zoomAtPoint(
+      cameraRef.current,
+      pt.x,
+      pt.y,
+      nextZoom,
+      sizeRef.current.width,
+      sizeRef.current.height,
+      def.gridWidth,
+      def.gridHeight,
+    );
+    latestRef.current.onCameraChange?.(cameraRef.current);
+  };
+
+  const handleContextMenu = (e: MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (!rendererRef.current) return;
+    const pt = getLocalCoords(e);
+    const tile = rendererRef.current.screenToTile(
+      pt.x,
+      pt.y,
+      cameraRef.current,
+      latestRef.current.state.activeFacilityId,
+    );
+    latestRef.current.onContextMenuTile?.(tile, { x: pt.x, y: pt.y });
+    latestRef.current.onEscape?.();
+  };
+
+  const cursorClass = isDragging
+    ? 'cursor-grabbing'
+    : demolishMode
+      ? 'cursor-crosshair'
+      : buildObjectType
+        ? 'cursor-cell'
+        : 'cursor-grab';
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden select-none bg-[#0B1020] ${className}`}
+    >
+      <canvas
+        ref={canvasRef}
+        className={`block h-full w-full pixelated ${cursorClass}`}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
+        onWheel={handleWheel}
+        onContextMenu={handleContextMenu}
+      />
+    </div>
+  );
+}
