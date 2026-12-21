@@ -37,6 +37,134 @@ export interface SpriteDimensions {
 }
 
 /**
+ * Normalizes any rotation to one of the 4 isometric cardinal directions.
+ */
+function normalizeRotation(rotation: GridRotation = 0): GridRotation {
+  if (rotation === 90 || rotation === 180 || rotation === 270) return rotation;
+  return 0;
+}
+
+/**
+ * Maps a sub-box defined in canonical rotation-0 coordinates (baseW × baseH,
+ * front face at +Y / SW) into rotated local coordinates (rigid 90° steps, det = +1).
+ */
+function rotBox(
+  x0: number,
+  y0: number,
+  bw: number,
+  bh: number,
+  baseW: number,
+  baseH: number,
+  rotation: GridRotation,
+): { x: number; y: number; w: number; h: number } {
+  switch (rotation) {
+    case 90:
+      return { x: y0, y: baseW - x0 - bw, w: bh, h: bw };
+    case 180:
+      return { x: baseW - x0 - bw, y: baseH - y0 - bh, w: bw, h: bh };
+    case 270:
+      return { x: baseH - y0 - bh, y: x0, w: bh, h: bw };
+    default:
+      return { x: x0, y: y0, w: bw, h: bh };
+  }
+}
+
+function rotPt(
+  lx: number,
+  ly: number,
+  baseW: number,
+  baseH: number,
+  rotation: GridRotation,
+): { x: number; y: number } {
+  switch (rotation) {
+    case 90:
+      return { x: ly, y: baseW - lx };
+    case 180:
+      return { x: baseW - lx, y: baseH - ly };
+    case 270:
+      return { x: baseH - ly, y: lx };
+    default:
+      return { x: lx, y: ly };
+  }
+}
+
+/**
+ * Draws a planar polygon on either the camera-facing +Y (SW) face or +X (SE) face.
+ */
+function drawFacePoly(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  face: 'sw' | 'se',
+  planeCoord: number,
+  u0: number,
+  u1: number,
+  z0: number,
+  z1: number,
+  fill: string,
+  stroke?: string,
+  lineWidth = 1,
+): void {
+  const pts =
+    face === 'sw'
+      ? [
+          isoPt(ox, oy, u0, planeCoord, z1),
+          isoPt(ox, oy, u1, planeCoord, z1),
+          isoPt(ox, oy, u1, planeCoord, z0),
+          isoPt(ox, oy, u0, planeCoord, z0),
+        ]
+      : [
+          isoPt(ox, oy, planeCoord, u0, z1),
+          isoPt(ox, oy, planeCoord, u1, z1),
+          isoPt(ox, oy, planeCoord, u1, z0),
+          isoPt(ox, oy, planeCoord, u0, z0),
+        ];
+  fillPoly(ctx, pts, fill, stroke, lineWidth);
+}
+
+function drawFaceLine(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  face: 'sw' | 'se',
+  planeCoord: number,
+  u0: number,
+  z0: number,
+  u1: number,
+  z1: number,
+  stroke: string,
+  lineWidth = 1,
+): void {
+  const a =
+    face === 'sw'
+      ? isoPt(ox, oy, u0, planeCoord, z0)
+      : isoPt(ox, oy, planeCoord, u0, z0);
+  const b =
+    face === 'sw'
+      ? isoPt(ox, oy, u1, planeCoord, z1)
+      : isoPt(ox, oy, planeCoord, u1, z1);
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.stroke();
+}
+
+function facePt(
+  ox: number,
+  oy: number,
+  face: 'sw' | 'se',
+  planeCoord: number,
+  u: number,
+  z: number,
+): { x: number; y: number } {
+  return face === 'sw'
+    ? isoPt(ox, oy, u, planeCoord, z)
+    : isoPt(ox, oy, planeCoord, u, z);
+}
+
+/**
  * Pure canvas-free geometry lookup for placeable object sprites so tests and layout
  * helpers can verify dimensions without needing a browser DOM canvas.
  */
@@ -49,6 +177,11 @@ export function getPlaceableSpriteDimensions(
   const hTiles = rotated ? 2 : 1;
 
   switch (objectType) {
+    case 'floor_stand': {
+      const width = TILE_W + 20;
+      const height = TILE_H + 30 + 28;
+      return { width, height, anchorX: Math.round(width / 2), anchorY: height - TILE_H - 10 };
+    }
     case 'workbench_rack': {
       const width = (wTiles + hTiles) * HALF_TILE_W + 24;
       const height = (wTiles + hTiles) * HALF_TILE_H + 80;
@@ -129,6 +262,21 @@ export function getPlaceableSpriteDimensions(
         anchorY: height - (wTiles + hTiles) * HALF_TILE_H - 12,
       };
     }
+    case 'sofa_rug': {
+      const width = (wTiles + hTiles) * HALF_TILE_W + 24;
+      const height = (wTiles + hTiles) * HALF_TILE_H + 62;
+      return {
+        width,
+        height,
+        anchorX: hTiles * HALF_TILE_W + 12,
+        anchorY: height - (wTiles + hTiles) * HALF_TILE_H - 10,
+      };
+    }
+    case 'cardboard_boxes': {
+      const width = TILE_W + 18;
+      const height = TILE_H + 34 + 26;
+      return { width, height, anchorX: Math.round(width / 2), anchorY: height - TILE_H - 10 };
+    }
     case 'electrical_panel': {
       const width = TILE_W + 24;
       const height = 120;
@@ -145,13 +293,15 @@ export function getPlaceableSpriteDimensions(
       };
     }
     case 'office_glass': {
-      const width = (3 + 2) * HALF_TILE_W + 40;
-      const height = (3 + 2) * HALF_TILE_H + 120;
+      const ow = rotated ? 2 : 3;
+      const oh = rotated ? 3 : 2;
+      const width = (ow + oh) * HALF_TILE_W + 40;
+      const height = (ow + oh) * HALF_TILE_H + 120;
       return {
         width,
         height,
-        anchorX: 2 * HALF_TILE_W + 20,
-        anchorY: height - (3 + 2) * HALF_TILE_H - 12,
+        anchorX: oh * HALF_TILE_W + 20,
+        anchorY: height - (ow + oh) * HALF_TILE_H - 12,
       };
     }
     default: {
@@ -216,7 +366,7 @@ function drawIsoBox(
   topColor: string,
   leftColor: string,
   rightColor: string,
-  outline = SHADES.outline,
+  outline: string = SHADES.outline,
 ): void {
   const t0 = isoPt(ox, oy, x0, y0, z1);
   const t1 = isoPt(ox, oy, x0 + w, y0, z1);
@@ -391,7 +541,105 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
   return { canvas, width: w, height: h, anchorX: ox, anchorY: oy };
 }
 
-function drawWorkbenchRack(rotated: boolean): CachedSprite {
+function drawFloorStand(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const cw = TILE_W + 20;
+  const ch = TILE_H + 30 + 28;
+  const ox = Math.round(cw / 2);
+  const oy = ch - TILE_H - 10;
+  const { canvas, ctx } = createOffscreen(cw, ch);
+
+  // Subtle anti-static rubber floor mat covering the 1x1 zone
+  fillPoly(
+    ctx,
+    [
+      isoPt(ox, oy, 0.04, 0.04, 0.5),
+      isoPt(ox, oy, 0.96, 0.04, 0.5),
+      isoPt(ox, oy, 0.96, 0.96, 0.5),
+      isoPt(ox, oy, 0.04, 0.96, 0.5),
+    ],
+    '#161E2E',
+    '#334155',
+    1,
+  );
+  // Subtle diagonal ESD grounding stripe border
+  fillPoly(
+    ctx,
+    [
+      isoPt(ox, oy, 0.1, 0.1, 0.8),
+      isoPt(ox, oy, 0.9, 0.1, 0.8),
+      isoPt(ox, oy, 0.9, 0.9, 0.8),
+      isoPt(ox, oy, 0.1, 0.9, 0.8),
+    ],
+    '#1E293B',
+    hexToRgba(PALETTE.compute, 0.42),
+    1,
+  );
+
+  // Four rubber leveling feet under low steel pedestal
+  for (const [fx, fy] of [
+    [0.12, 0.16],
+    [0.78, 0.16],
+    [0.12, 0.76],
+    [0.78, 0.76],
+  ]) {
+    const f = rotBox(fx, fy, 0.1, 0.1, 1, 1, rot);
+    drawIsoBox(ctx, ox, oy, f.x, f.y, f.w, f.h, 0.5, 2, '#0F172A', '#090D16', '#05070B');
+  }
+
+  // Low brushed-steel pedestal deck (distinctly short: z=2..4)
+  drawIsoBox(ctx, ox, oy, 0.08, 0.12, 0.84, 0.78, 2, 4.5, '#334155', '#1F2937', '#0F172A');
+
+  // Dual recessed anti-slip runner pads where PC towers sit
+  for (const rx of [0.12, 0.53]) {
+    const pad = rotBox(rx, 0.24, 0.35, 0.58, 1, 1, rot);
+    drawIsoBox(ctx, ox, oy, pad.x, pad.y, pad.w, pad.h, 4.5, 5.2, '#0F172A', '#1E293B', '#090D16');
+  }
+
+  // Front edge bevel accent stripe indicating the "front" direction
+  const fEdge = rotBox(0.14, 0.85, 0.72, 0.04, 1, 1, rot);
+  drawIsoBox(
+    ctx,
+    ox,
+    oy,
+    fEdge.x,
+    fEdge.y,
+    fEdge.w,
+    fEdge.h,
+    4.5,
+    5.4,
+    PALETTE.compute,
+    '#0E7490',
+    '#155E75',
+    SHADES.outlineSoft,
+  );
+
+  // Rear raised cable tray & surge power strip bar (rotates clearly across all 4 sides!)
+  const tray = rotBox(0.1, 0.12, 0.8, 0.11, 1, 1, rot);
+  const strip = rotBox(0.18, 0.14, 0.44, 0.07, 1, 1, rot);
+  const grommet = rotBox(0.68, 0.14, 0.14, 0.07, 1, 1, rot);
+  drawIsoBox(ctx, ox, oy, tray.x, tray.y, tray.w, tray.h, 4.5, 8.5, '#475569', '#334155', '#1E293B');
+  drawIsoBox(ctx, ox, oy, strip.x, strip.y, strip.w, strip.h, 8.5, 10.5, '#F59E0B', '#B45309', '#78350F');
+  drawIsoBox(ctx, ox, oy, grommet.x, grommet.y, grommet.w, grommet.h, 8.5, 10, '#111827', '#090D16', '#05070B');
+
+  // Tiny green power indicator dot on the surge strip
+  const led = rotPt(0.24, 0.17, 1, 1, rot);
+  const ledPx = isoPt(ox, oy, led.x, led.y, 11);
+  ctx.fillStyle = PALETTE.money;
+  ctx.fillRect(ledPx.x - 1, ledPx.y - 1, 2, 2);
+
+  // Subtle corner floor alignment tick
+  const tick = rotPt(0.84, 0.84, 1, 1, rot);
+  const tickPx = isoPt(ox, oy, tick.x, tick.y, 1);
+  ctx.fillStyle = PALETTE.energy;
+  ctx.fillRect(tickPx.x - 1, tickPx.y - 1, 3, 2);
+
+  return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
+}
+
+function drawWorkbenchRack(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
   const w = rotated ? 1 : 2;
   const h = rotated ? 2 : 1;
   const cw = (w + h) * HALF_TILE_W + 24;
@@ -400,43 +648,23 @@ function drawWorkbenchRack(rotated: boolean): CachedSprite {
   const oy = ch - (w + h) * HALF_TILE_H - 12;
   const { canvas, ctx } = createOffscreen(cw, ch);
 
-  const legOffsets = rotated
-    ? [
-        [0.08, 0.08],
-        [0.8, 0.08],
-        [0.08, 1.8],
-        [0.8, 1.8],
-      ]
-    : [
-        [0.08, 0.08],
-        [1.8, 0.08],
-        [0.08, 0.8],
-        [1.8, 0.8],
-      ];
-
   // Dark steel legs
-  for (const [lx, ly] of legOffsets) {
-    drawIsoBox(ctx, ox, oy, lx, ly, 0.12, 0.12, 0, 26, '#334155', '#1E293B', '#0F172A');
+  for (const [lx, ly] of [
+    [0.08, 0.08],
+    [1.8, 0.08],
+    [0.08, 0.8],
+    [1.8, 0.8],
+  ]) {
+    const leg = rotBox(lx, ly, 0.12, 0.12, 2, 1, rot);
+    drawIsoBox(ctx, ox, oy, leg.x, leg.y, leg.w, leg.h, 0, 26, '#334155', '#1E293B', '#0F172A');
   }
 
   // Lower metal shelf
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.08,
-    0.08,
-    w - 0.16,
-    h - 0.16,
-    8,
-    11,
-    '#334155',
-    '#1F2937',
-    '#111827',
-  );
+  drawIsoBox(ctx, ox, oy, 0.08, 0.08, w - 0.16, h - 0.16, 8, 11, '#334155', '#1F2937', '#111827');
 
-  // Small yellow power strip on lower shelf
-  drawIsoBox(ctx, ox, oy, 0.25, 0.25, 0.35, 0.2, 11, 14, '#F59E0B', '#B45309', '#78350F');
+  // Small yellow power strip on lower shelf (rotates with orientation)
+  const strip = rotBox(0.25, 0.25, 0.35, 0.2, 2, 1, rot);
+  drawIsoBox(ctx, ox, oy, strip.x, strip.y, strip.w, strip.h, 11, 14, '#F59E0B', '#B45309', '#78350F');
 
   // Heavy wood tabletop
   drawIsoBox(
@@ -454,38 +682,45 @@ function drawWorkbenchRack(rotated: boolean): CachedSprite {
     SHADES.garageWoodDark,
   );
 
+  // Front accent edge on tabletop
+  const frontTrim = rotBox(0.12, 0.91, 1.76, 0.05, 2, 1, rot);
+  drawIsoBox(ctx, ox, oy, frontTrim.x, frontTrim.y, frontTrim.w, frontTrim.h, 29, 31.2, '#0E7490', '#0891B2', '#155E75', SHADES.outlineSoft);
+
   // Dark anti-static mat on top
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.14,
-    0.14,
-    w - 0.28,
-    h - 0.28,
-    31,
-    32,
-    '#243045',
-    '#1B2436',
-    '#131A29',
-  );
+  drawIsoBox(ctx, ox, oy, 0.14, 0.14, w - 0.28, h - 0.28, 31, 32, '#243045', '#1B2436', '#131A29');
 
-  // Tool tray / screwdrivers accent
-  const tx = rotated ? 0.55 : w - 0.42;
-  const ty = rotated ? h - 0.42 : 0.2;
-  drawIsoBox(ctx, ox, oy, tx, ty, 0.22, 0.22, 32, 35, '#DC2626', '#991B1B', '#7F1D1D');
-
-  // Subtle metallic rack rail bracket strip on back edge
-  if (!rotated) {
-    drawIsoBox(ctx, ox, oy, 0.08, 0.08, w - 0.16, 0.1, 32, 40, '#475569', '#334155', '#1E293B');
-  } else {
-    drawIsoBox(ctx, ox, oy, 0.08, 0.08, 0.1, h - 0.16, 32, 40, '#475569', '#334155', '#1E293B');
-  }
+  // Top props sorted by isometric depth so rear rail never draws over tool tray
+  const toolTray = rotBox(1.58, 0.2, 0.22, 0.22, 2, 1, rot);
+  const rail = rotBox(0.08, 0.08, 1.84, 0.1, 2, 1, rot);
+  const items = [
+    {
+      depth: rail.x + rail.w * 0.5 + rail.y + rail.h * 0.5,
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, rail.x, rail.y, rail.w, rail.h, 32, 40, '#475569', '#334155', '#1E293B'),
+    },
+    {
+      depth: toolTray.x + toolTray.w * 0.5 + toolTray.y + toolTray.h * 0.5,
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, toolTray.x, toolTray.y, toolTray.w, toolTray.h, 32, 35, '#DC2626', '#991B1B', '#7F1D1D'),
+    },
+  ].sort((a, b) => a.depth - b.depth);
+  for (const it of items) it.draw();
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawServerRack(heightPx: number, labelColor: string, is24u: boolean): CachedSprite {
+function drawServerRack(
+  heightPx: number,
+  labelColor: string,
+  is24u: boolean,
+  rotation: GridRotation,
+): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+  const sideFace: 'sw' | 'se' = isSE ? 'sw' : 'se';
+
   const cw = TILE_W + 24;
   const ch = TILE_H + heightPx + 36;
   const ox = Math.round(cw / 2);
@@ -513,20 +748,7 @@ function drawServerRack(heightPx: number, labelColor: string, is24u: boolean): C
 
   // Top cable chimney / exhaust fan grille for 24U
   if (is24u) {
-    drawIsoBox(
-      ctx,
-      ox,
-      oy,
-      0.22,
-      0.22,
-      0.56,
-      0.56,
-      heightPx,
-      heightPx + 5,
-      '#1F2937',
-      '#111827',
-      '#090D16',
-    );
+    drawIsoBox(ctx, ox, oy, 0.22, 0.22, 0.56, 0.56, heightPx, heightPx + 5, '#1F2937', '#111827', '#090D16');
     const fanA = isoPt(ox, oy, 0.5, 0.5, heightPx + 5);
     ctx.fillStyle = '#0B1120';
     ctx.beginPath();
@@ -536,7 +758,6 @@ function drawServerRack(heightPx: number, labelColor: string, is24u: boolean): C
     ctx.lineWidth = 1;
     ctx.stroke();
   } else {
-    // Perforated vent pattern on 12U top
     const topL = isoPt(ox, oy, 0.25, 0.25, heightPx);
     const topR = isoPt(ox, oy, 0.75, 0.25, heightPx);
     const topB = isoPt(ox, oy, 0.75, 0.75, heightPx);
@@ -544,73 +765,73 @@ function drawServerRack(heightPx: number, labelColor: string, is24u: boolean): C
     fillPoly(ctx, [topL, topR, topB, topF], '#1F2937', '#111827');
   }
 
-  // Front-left face recessed server rail cavity
-  const bayTop = heightPx - 6;
-  const bayBot = 9;
-  fillPoly(
+  // Directional top edge indicator bar pointing to the front edge of the rack
+  const frontTopEdge = rotBox(0.18, 0.82, 0.64, 0.06, 1, 1, rot);
+  drawIsoBox(
     ctx,
-    [
-      isoPt(ox, oy, 0.17, 0.901, bayTop),
-      isoPt(ox, oy, 0.83, 0.901, bayTop),
-      isoPt(ox, oy, 0.83, 0.901, bayBot),
-      isoPt(ox, oy, 0.17, 0.901, bayBot),
-    ],
-    SHADES.rackVent,
-    SHADES.rackRail,
-    1,
+    ox,
+    oy,
+    frontTopEdge.x,
+    frontTopEdge.y,
+    frontTopEdge.w,
+    frontTopEdge.h,
+    heightPx,
+    heightPx + 1.5,
+    labelColor,
+    labelColor,
+    labelColor,
+    SHADES.outlineSoft,
   );
 
-  // Subtle horizontal empty slot rails
-  const bayRows = is24u ? 8 : 5;
-  ctx.strokeStyle = hexToRgba('#475569', 0.45);
-  ctx.lineWidth = 1;
-  for (let i = 1; i < bayRows; i++) {
-    const z = bayBot + ((bayTop - bayBot) * i) / bayRows;
-    const p1 = isoPt(ox, oy, 0.19, 0.902, z);
-    const p2 = isoPt(ox, oy, 0.81, 0.902, z);
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.stroke();
+  const bayTop = heightPx - 6;
+  const bayBot = 9;
+
+  if (!isRear) {
+    // Front door: recessed server rail cavity
+    drawFacePoly(ctx, ox, oy, mainFace, 0.901, 0.17, 0.83, bayBot, bayTop, SHADES.rackVent, SHADES.rackRail, 1);
+
+    // Subtle horizontal empty slot rails
+    const bayRows = is24u ? 8 : 5;
+    for (let i = 1; i < bayRows; i++) {
+      const z = bayBot + ((bayTop - bayBot) * i) / bayRows;
+      drawFaceLine(ctx, ox, oy, mainFace, 0.902, 0.19, z, 0.81, z, hexToRgba('#475569', 0.45), 1);
+    }
+
+    // Top brand stripe & vertical cyan rail posts
+    drawFaceLine(ctx, ox, oy, mainFace, 0.903, 0.14, heightPx - 2, 0.86, heightPx - 2, labelColor, 2);
+    for (const rx of [0.21, 0.79]) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.903, rx, bayBot, rx, bayTop, hexToRgba(PALETTE.compute, 0.35), 1);
+    }
+  } else {
+    // Rear service face: perforated exhaust mesh, dual cable whips, PDU strip & lock latch
+    drawFacePoly(ctx, ox, oy, mainFace, 0.901, 0.16, 0.84, bayBot, bayTop, '#0F1521', '#334155', 1);
+    for (let z = bayBot + 3; z < bayTop; z += 4) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.902, 0.2, z, 0.8, z, hexToRgba('#334155', 0.65), 1);
+    }
+    // Dual vertical braided power/fiber whips exiting into floor grommet
+    drawFaceLine(ctx, ox, oy, mainFace, 0.904, 0.28, 6, 0.28, bayTop - 2, '#D97706', 2);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.904, 0.72, 6, 0.72, bayTop - 2, '#0284C7', 2);
+    // Silver rear service handle latch
+    drawFaceLine(ctx, ox, oy, mainFace, 0.905, 0.5, bayBot + 8, 0.5, bayBot + 16, '#94A3B8', 2);
+    // Rear muted amber/slate bar (distinct from bright cyan/purple front header)
+    drawFaceLine(ctx, ox, oy, mainFace, 0.903, 0.16, heightPx - 2, 0.84, heightPx - 2, '#64748B', 2);
   }
 
-  // Side ventilation grille lines on right face
-  ctx.strokeStyle = hexToRgba('#000000', 0.55);
+  // Side ventilation grille lines on the perpendicular side face
   for (let z = 12; z < heightPx - 8; z += 6) {
-    const a = isoPt(ox, oy, 0.901, 0.2, z);
-    const b = isoPt(ox, oy, 0.901, 0.8, z);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-
-  // Crisp accent brand stripe along top front lip
-  const s1 = isoPt(ox, oy, 0.14, 0.903, heightPx - 2);
-  const s2 = isoPt(ox, oy, 0.86, 0.903, heightPx - 2);
-  ctx.strokeStyle = labelColor;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(s1.x, s1.y);
-  ctx.lineTo(s2.x, s2.y);
-  ctx.stroke();
-
-  // Vertical cyan rack rail posts inside cavity
-  ctx.strokeStyle = hexToRgba(PALETTE.compute, 0.35);
-  ctx.lineWidth = 1;
-  for (const rx of [0.21, 0.79]) {
-    const p1 = isoPt(ox, oy, rx, 0.903, bayTop);
-    const p2 = isoPt(ox, oy, rx, 0.903, bayBot);
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.stroke();
+    drawFaceLine(ctx, ox, oy, sideFace, 0.901, 0.2, z, 0.8, z, hexToRgba('#000000', 0.55), 1);
   }
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawRack42u(): CachedSprite {
+function drawRack42u(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+  const sideFace: 'sw' | 'se' = isSE ? 'sw' : 'se';
+
   const heightPx = 88;
   const cw = TILE_W + 28;
   const ch = TILE_H + heightPx + 42;
@@ -637,26 +858,14 @@ function drawRack42u(): CachedSprite {
     SHADES.rack42uSide,
   );
 
-  // Dual roof exhaust fan pods & overhead fiber waterfall tray
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.16,
-    0.16,
-    0.68,
-    0.68,
-    heightPx,
-    heightPx + 6,
-    '#1E293B',
-    '#0F172A',
-    '#090D16',
-  );
+  // Dual roof exhaust fan pods & rotated overhead fiber waterfall tray
+  drawIsoBox(ctx, ox, oy, 0.16, 0.16, 0.68, 0.68, heightPx, heightPx + 6, '#1E293B', '#0F172A', '#090D16');
   for (const [fx, fy] of [
     [0.36, 0.45],
     [0.64, 0.45],
   ]) {
-    const fan = isoPt(ox, oy, fx, fy, heightPx + 6);
+    const fp = rotPt(fx, fy, 1, 1, rot);
+    const fan = isoPt(ox, oy, fp.x, fp.y, heightPx + 6);
     ctx.fillStyle = '#05080F';
     ctx.beginPath();
     ctx.ellipse(fan.x, fan.y, 7.5, 3.8, 0, 0, Math.PI * 2);
@@ -665,9 +874,10 @@ function drawRack42u(): CachedSprite {
     ctx.lineWidth = 1;
     ctx.stroke();
   }
-  // Yellow/cyan fiber cable waterfall bar at back-top corner
-  const wf1 = isoPt(ox, oy, 0.22, 0.14, heightPx + 7);
-  const wf2 = isoPt(ox, oy, 0.78, 0.14, heightPx + 7);
+  const wfa = rotPt(0.22, 0.14, 1, 1, rot);
+  const wfb = rotPt(0.78, 0.14, 1, 1, rot);
+  const wf1 = isoPt(ox, oy, wfa.x, wfa.y, heightPx + 7);
+  const wf2 = isoPt(ox, oy, wfb.x, wfb.y, heightPx + 7);
   ctx.strokeStyle = PALETTE.compute;
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -675,91 +885,65 @@ function drawRack42u(): CachedSprite {
   ctx.lineTo(wf2.x, wf2.y);
   ctx.stroke();
 
-  // Deep front perforated bay cavity
   const bayTop = heightPx - 6;
   const bayBot = 9;
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.15, 0.922, bayTop),
-      isoPt(ox, oy, 0.85, 0.922, bayTop),
-      isoPt(ox, oy, 0.85, 0.922, bayBot),
-      isoPt(ox, oy, 0.15, 0.922, bayBot),
-    ],
-    '#070B14',
-    '#334155',
-    1,
-  );
 
-  // 12 dense horizontal server slot guide rails
-  const bayRows = 12;
-  ctx.strokeStyle = hexToRgba('#475569', 0.4);
-  ctx.lineWidth = 1;
-  for (let i = 1; i < bayRows; i++) {
-    const z = bayBot + ((bayTop - bayBot) * i) / bayRows;
-    const p1 = isoPt(ox, oy, 0.17, 0.923, z);
-    const p2 = isoPt(ox, oy, 0.83, 0.923, z);
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.stroke();
+  if (!isRear) {
+    // Deep front perforated bay cavity
+    drawFacePoly(ctx, ox, oy, mainFace, 0.922, 0.15, 0.85, bayBot, bayTop, '#070B14', '#334155', 1);
+
+    // 12 dense horizontal server slot guide rails
+    const bayRows = 12;
+    for (let i = 1; i < bayRows; i++) {
+      const z = bayBot + ((bayTop - bayBot) * i) / bayRows;
+      drawFaceLine(ctx, ox, oy, mainFace, 0.923, 0.17, z, 0.83, z, hexToRgba('#475569', 0.4), 1);
+    }
+
+    // Subtle perforated hex/mesh diagonal sheen across door frame
+    for (let z = bayBot + 4; z < bayTop; z += 5) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.924, 0.18, z, 0.82, z + 2, hexToRgba('#64748B', 0.18), 1);
+    }
+
+    // Dual vertical zero-U PDU power rails (cyan & purple accents)
+    drawFaceLine(ctx, ox, oy, mainFace, 0.924, 0.17, bayBot, 0.17, bayTop, hexToRgba(PALETTE.compute, 0.55), 1.5);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.924, 0.83, bayBot, 0.83, bayTop, hexToRgba(PALETTE.ai, 0.55), 1.5);
+
+    // Top luminous enterprise header bar
+    drawFaceLine(ctx, ox, oy, mainFace, 0.925, 0.12, heightPx - 2, 0.88, heightPx - 2, PALETTE.compute, 2);
+  } else {
+    // Enterprise rear dual-door exhaust mesh + dual zero-U PDU bars + dense fiber trunks
+    drawFacePoly(ctx, ox, oy, mainFace, 0.922, 0.14, 0.86, bayBot, bayTop, '#0C121D', '#475569', 1);
+    // Vertical split seam
+    drawFaceLine(ctx, ox, oy, mainFace, 0.923, 0.5, bayBot, 0.5, bayTop, '#020617', 1.5);
+    // Exhaust mesh slats
+    for (let z = bayBot + 4; z < bayTop; z += 4) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.923, 0.18, z, 0.82, z, hexToRgba('#334155', 0.7), 1);
+    }
+    // Thick redundant orange/cyan rear cable whips
+    drawFaceLine(ctx, ox, oy, mainFace, 0.925, 0.24, 7, 0.24, bayTop - 2, PALETTE.energy, 2.2);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.925, 0.76, 7, 0.76, bayTop - 2, PALETTE.pipeHot, 2.2);
+    // Dual swing-handle latches
+    drawFaceLine(ctx, ox, oy, mainFace, 0.926, 0.44, 34, 0.44, 46, '#CBD5E1', 1.5);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.926, 0.56, 34, 0.56, 46, '#CBD5E1', 1.5);
+    // Muted amber rear header bar
+    drawFaceLine(ctx, ox, oy, mainFace, 0.925, 0.12, heightPx - 2, 0.88, heightPx - 2, '#94A3B8', 2);
   }
-
-  // Subtle perforated hex/mesh diagonal sheen across door frame
-  ctx.strokeStyle = hexToRgba('#64748B', 0.18);
-  for (let z = bayBot + 4; z < bayTop; z += 5) {
-    const a = isoPt(ox, oy, 0.18, 0.924, z);
-    const b = isoPt(ox, oy, 0.82, 0.924, z + 2);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-
-  // Dual vertical zero-U PDU power rails (amber & cyan accents)
-  const pduL1 = isoPt(ox, oy, 0.17, 0.924, bayTop);
-  const pduL2 = isoPt(ox, oy, 0.17, 0.924, bayBot);
-  ctx.strokeStyle = hexToRgba(PALETTE.compute, 0.55);
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(pduL1.x, pduL1.y);
-  ctx.lineTo(pduL2.x, pduL2.y);
-  ctx.stroke();
-
-  const pduR1 = isoPt(ox, oy, 0.83, 0.924, bayTop);
-  const pduR2 = isoPt(ox, oy, 0.83, 0.924, bayBot);
-  ctx.strokeStyle = hexToRgba(PALETTE.ai, 0.55);
-  ctx.beginPath();
-  ctx.moveTo(pduR1.x, pduR1.y);
-  ctx.lineTo(pduR2.x, pduR2.y);
-  ctx.stroke();
 
   // Enterprise side perforated exhaust louver lines
-  ctx.strokeStyle = hexToRgba('#000000', 0.65);
-  ctx.lineWidth = 1;
   for (let z = 11; z < heightPx - 7; z += 5) {
-    const a = isoPt(ox, oy, 0.921, 0.16, z);
-    const b = isoPt(ox, oy, 0.921, 0.84, z);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    drawFaceLine(ctx, ox, oy, sideFace, 0.921, 0.16, z, 0.84, z, hexToRgba('#000000', 0.65), 1);
   }
-
-  // Top luminous enterprise header bar
-  const s1 = isoPt(ox, oy, 0.12, 0.925, heightPx - 2);
-  const s2 = isoPt(ox, oy, 0.88, 0.925, heightPx - 2);
-  ctx.strokeStyle = PALETTE.compute;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(s1.x, s1.y);
-  ctx.lineTo(s2.x, s2.y);
-  ctx.stroke();
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawUpsBasic(): CachedSprite {
+function drawUpsBasic(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+  const sideFace: 'sw' | 'se' = isSE ? 'sw' : 'se';
+
   const heightPx = 38;
   const cw = TILE_W + 20;
   const ch = TILE_H + heightPx + 32;
@@ -770,14 +954,14 @@ function drawUpsBasic(): CachedSprite {
   // Rubberized floor feet
   drawIsoBox(ctx, ox, oy, 0.22, 0.2, 0.56, 0.6, 0, 3, '#090D16', '#05070B', '#020408');
 
-  // Compact matte charcoal battery tower body
+  // Compact matte charcoal battery tower body (square core for crisp 4-dir faces)
   drawIsoBox(
     ctx,
     ox,
     oy,
-    0.2,
     0.18,
-    0.6,
+    0.18,
+    0.64,
     0.64,
     3,
     heightPx,
@@ -786,75 +970,58 @@ function drawUpsBasic(): CachedSprite {
     SHADES.upsSide,
   );
 
-  // Lower battery intake grille
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.26, 0.823, 18),
-      isoPt(ox, oy, 0.74, 0.823, 18),
-      isoPt(ox, oy, 0.74, 0.823, 6),
-      isoPt(ox, oy, 0.26, 0.823, 6),
-    ],
-    '#0B1120',
-    '#334155',
-    1,
-  );
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1;
-  for (let z = 9; z <= 15; z += 3) {
-    const a = isoPt(ox, oy, 0.28, 0.825, z);
-    const b = isoPt(ox, oy, 0.72, 0.825, z);
+  if (!isRear) {
+    // Lower battery intake grille
+    drawFacePoly(ctx, ox, oy, mainFace, 0.823, 0.26, 0.74, 6, 18, '#0B1120', '#334155', 1);
+    for (let z = 9; z <= 15; z += 3) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.825, 0.28, z, 0.72, z, '#334155', 1);
+    }
+
+    // Front recessed OLED charge display panel (live LED bars drawn in effects.ts)
+    drawFacePoly(ctx, ox, oy, mainFace, 0.823, 0.27, 0.73, 22, 33, '#090D16', '#475569', 1);
+
+    // Amber accent stripe along upper bezel
+    drawFaceLine(ctx, ox, oy, mainFace, 0.824, 0.24, heightPx - 2, 0.76, heightPx - 2, PALETTE.energy, 2);
+  } else {
+    // Rear service face: IEC output socket strip, red circuit breaker & exhaust fan
+    drawFacePoly(ctx, ox, oy, mainFace, 0.823, 0.24, 0.76, 6, 33, '#111827', '#334155', 1);
+    // 4 dark recessed IEC power sockets
+    for (const u of [0.3, 0.42, 0.54, 0.66]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 0.826, u, u + 0.08, 12, 18, '#020617', '#475569', 0.8);
+    }
+    // Red reset breaker switch
+    drawFacePoly(ctx, ox, oy, mainFace, 0.826, 0.3, 0.44, 24, 29, PALETTE.danger, '#7F1D1D', 0.8);
+    // Rear exhaust fan circle
+    const fanC = facePt(ox, oy, mainFace, 0.827, 0.62, 26);
+    ctx.fillStyle = '#020617';
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+    ctx.arc(fanC.x, fanC.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
     ctx.stroke();
   }
 
-  // Front recessed OLED charge display panel (live LED bars drawn in effects.ts)
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.27, 0.823, 33),
-      isoPt(ox, oy, 0.73, 0.823, 33),
-      isoPt(ox, oy, 0.73, 0.823, 22),
-      isoPt(ox, oy, 0.27, 0.823, 22),
-    ],
-    '#090D16',
-    '#475569',
-    1,
-  );
-
-  // Amber/green accent stripe along upper bezel
-  const bar1 = isoPt(ox, oy, 0.24, 0.824, heightPx - 2);
-  const bar2 = isoPt(ox, oy, 0.76, 0.824, heightPx - 2);
-  ctx.strokeStyle = PALETTE.energy;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(bar1.x, bar1.y);
-  ctx.lineTo(bar2.x, bar2.y);
-  ctx.stroke();
-
-  // Top orange lightning badge + cable gland
-  const bTop = isoPt(ox, oy, 0.5, 0.48, heightPx + 0.5);
+  // Top orange lightning badge + rotated cable gland
+  const bTop = isoPt(ox, oy, 0.5, 0.5, heightPx + 0.5);
   ctx.fillStyle = PALETTE.energy;
   ctx.fillRect(bTop.x - 2, bTop.y - 1, 4, 2);
-  drawIsoBox(ctx, ox, oy, 0.62, 0.26, 0.12, 0.12, heightPx, heightPx + 4, '#475569', '#334155', '#1E293B');
+  const gland = rotBox(0.62, 0.24, 0.12, 0.12, 1, 1, rot);
+  drawIsoBox(ctx, ox, oy, gland.x, gland.y, gland.w, gland.h, heightPx, heightPx + 4, '#475569', '#334155', '#1E293B');
 
-  // Side heat-sink louvers
-  ctx.strokeStyle = hexToRgba('#000000', 0.5);
+  // Side heat-sink louvers on perpendicular face
   for (let z = 10; z < heightPx - 6; z += 5) {
-    const a = isoPt(ox, oy, 0.802, 0.28, z);
-    const b = isoPt(ox, oy, 0.802, 0.72, z);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    drawFaceLine(ctx, ox, oy, sideFace, 0.822, 0.28, z, 0.72, z, hexToRgba('#000000', 0.5), 1);
   }
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawUpsIndustrial(rotated: boolean): CachedSprite {
+function drawUpsIndustrial(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
   const w = rotated ? 1 : 2;
   const h = rotated ? 2 : 1;
   const cw = (w + h) * HALF_TILE_W + 30;
@@ -865,15 +1032,8 @@ function drawUpsIndustrial(rotated: boolean): CachedSprite {
 
   // Heavy industrial steel plinth with warning stripes
   drawIsoBox(ctx, ox, oy, 0.04, 0.04, w - 0.08, h - 0.08, 0, 7, '#27272A', '#18181B', '#09090B');
-  const hs1 = isoPt(ox, oy, 0.08, h - 0.038, 4);
-  const hs2 = isoPt(ox, oy, w - 0.08, h - 0.038, 4);
-  ctx.strokeStyle = SHADES.hazardYellow;
-  ctx.lineWidth = 2.5;
   ctx.setLineDash([5, 4]);
-  ctx.beginPath();
-  ctx.moveTo(hs1.x, hs1.y);
-  ctx.lineTo(hs2.x, hs2.y);
-  ctx.stroke();
+  drawFaceLine(ctx, ox, oy, mainFace, 0.962, 0.08, 4, 1.92, 4, SHADES.hazardYellow, 2.5);
   ctx.setLineDash([]);
 
   // Main dual-bay heavy battery cabinet
@@ -894,83 +1054,47 @@ function drawUpsIndustrial(rotated: boolean): CachedSprite {
   );
 
   // Double door vertical seam on wide face
-  if (!rotated) {
-    const midT = isoPt(ox, oy, 1.0, h - 0.056, bodyH - 4);
-    const midB = isoPt(ox, oy, 1.0, h - 0.056, 10);
-    ctx.strokeStyle = '#090D16';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(midT.x, midT.y);
-    ctx.lineTo(midB.x, midB.y);
-    ctx.stroke();
+  drawFaceLine(ctx, ox, oy, mainFace, 0.944, 1.0, 10, 1.0, bodyH - 4, '#090D16', 1.5);
 
-    // Door handles
-    for (const hx of [0.88, 1.12]) {
-      const h1 = isoPt(ox, oy, hx, h - 0.054, 34);
-      const h2 = isoPt(ox, oy, hx, h - 0.054, 24);
-      ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(h1.x, h1.y);
-      ctx.lineTo(h2.x, h2.y);
-      ctx.stroke();
+  if (!isRear) {
+    // Front doors: handles + dual recessed status gauge panels + louvers + HV diamond
+    for (const hu of [0.88, 1.12]) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.946, hu, 24, hu, 34, '#94A3B8', 2);
     }
 
-    // Dual recessed status gauge panels on front doors
-    for (const gx of [0.24, 1.24]) {
-      fillPoly(
-        ctx,
-        [
-          isoPt(ox, oy, gx, h - 0.055, 45),
-          isoPt(ox, oy, gx + 0.52, h - 0.055, 45),
-          isoPt(ox, oy, gx + 0.52, h - 0.055, 31),
-          isoPt(ox, oy, gx, h - 0.055, 31),
-        ],
-        '#090D16',
-        '#475569',
-        1,
-      );
-      // Ventilation louver slats beneath each gauge
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1;
+    for (const gu of [0.24, 1.24]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 0.945, gu, gu + 0.52, 31, 45, '#090D16', '#475569', 1);
       for (let z = 13; z <= 25; z += 4) {
-        const a = isoPt(ox, oy, gx, h - 0.055, z);
-        const b = isoPt(ox, oy, gx + 0.52, h - 0.055, z);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+        drawFaceLine(ctx, ox, oy, mainFace, 0.945, gu, z, gu + 0.52, z, '#334155', 1);
       }
     }
+
+    // High-voltage warning diamond on cabinet face
+    const dTop = facePt(ox, oy, mainFace, 0.947, 0.5, 26);
+    const dBot = facePt(ox, oy, mainFace, 0.947, 0.5, 16);
+    const dL = facePt(ox, oy, mainFace, 0.947, 0.4, 21);
+    const dR = facePt(ox, oy, mainFace, 0.947, 0.6, 21);
+    fillPoly(ctx, [dTop, dR, dBot, dL], SHADES.hazardYellow, SHADES.hazardBlack, 1);
   } else {
-    // Rotated view gauge panel on right side
-    fillPoly(
-      ctx,
-      [
-        isoPt(ox, oy, w - 0.055, 0.42, 45),
-        isoPt(ox, oy, w - 0.055, 1.58, 45),
-        isoPt(ox, oy, w - 0.055, 1.58, 30),
-        isoPt(ox, oy, w - 0.055, 0.42, 30),
-      ],
-      '#090D16',
-      '#475569',
-      1,
-    );
+    // Rear service bays: triple exhaust grilles & heavy copper busbar lugs
+    for (const gu of [0.18, 0.78, 1.38]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 0.945, gu, gu + 0.44, 12, 44, '#0B1120', '#334155', 1);
+      for (let z = 16; z <= 40; z += 4) {
+        drawFaceLine(ctx, ox, oy, mainFace, 0.946, gu + 0.04, z, gu + 0.4, z, '#334155', 1);
+      }
+    }
+    // Armored feeder conduits running vertically down rear face
+    drawFaceLine(ctx, ox, oy, mainFace, 0.947, 0.68, 7, 0.68, bodyH - 4, PALETTE.energy, 2.5);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.947, 1.3, 7, 1.3, bodyH - 4, '#64748B', 2.5);
   }
 
-  // High-voltage warning diamond on cabinet face
-  const dPos = rotated ? { x: w - 0.053, y: 1.0 } : { x: 0.5, y: h - 0.053 };
-  const dTop = isoPt(ox, oy, dPos.x, dPos.y, 26);
-  const dBot = isoPt(ox, oy, dPos.x, dPos.y, 16);
-  const dL = isoPt(ox, oy, rotated ? dPos.x : dPos.x - 0.1, rotated ? dPos.y + 0.1 : dPos.y, 21);
-  const dR = isoPt(ox, oy, rotated ? dPos.x : dPos.x + 0.1, rotated ? dPos.y - 0.1 : dPos.y, 21);
-  fillPoly(ctx, [dTop, dR, dBot, dL], SHADES.hazardYellow, SHADES.hazardBlack, 1);
-
-  // Top amber busbar & armored conduit risers
+  // Top amber busbar & armored conduit risers rotated cleanly
   drawIsoBox(ctx, ox, oy, 0.14, 0.14, w - 0.28, h - 0.28, bodyH, bodyH + 5, '#334155', '#1E293B', '#0F172A');
-  const bus1 = isoPt(ox, oy, 0.18, h - 0.12, bodyH + 1);
-  const bus2 = isoPt(ox, oy, w - 0.18, h - 0.12, bodyH + 1);
-  ctx.strokeStyle = PALETTE.energy;
+  const busA = rotPt(0.18, 0.88, 2, 1, rot);
+  const busB = rotPt(1.82, 0.88, 2, 1, rot);
+  const bus1 = isoPt(ox, oy, busA.x, busA.y, bodyH + 1);
+  const bus2 = isoPt(ox, oy, busB.x, busB.y, bodyH + 1);
+  ctx.strokeStyle = isRear ? '#94A3B8' : PALETTE.energy;
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(bus1.x, bus1.y);
@@ -979,8 +1103,9 @@ function drawUpsIndustrial(rotated: boolean): CachedSprite {
 
   // Heavy conduit risers along back corner
   for (const offset of [0.22, 0.42]) {
-    const c1 = isoPt(ox, oy, offset, 0.18, bodyH + 5);
-    const c2 = isoPt(ox, oy, offset, 0.18, bodyH + 14);
+    const r = rotPt(offset, 0.18, 2, 1, rot);
+    const c1 = isoPt(ox, oy, r.x, r.y, bodyH + 5);
+    const c2 = isoPt(ox, oy, r.x, r.y, bodyH + 14);
     ctx.strokeStyle = '#64748B';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -992,7 +1117,11 @@ function drawUpsIndustrial(rotated: boolean): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawLiquidCoolingUnit(rotated: boolean): CachedSprite {
+function drawLiquidCoolingUnit(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
   const w = rotated ? 1 : 2;
   const h = rotated ? 2 : 1;
   const cw = (w + h) * HALF_TILE_W + 32;
@@ -1021,45 +1150,26 @@ function drawLiquidCoolingUnit(rotated: boolean): CachedSprite {
     SHADES.cduSide,
   );
 
-  // Dark recessed coolant manifold window on front face
-  if (!rotated) {
-    fillPoly(
-      ctx,
-      [
-        isoPt(ox, oy, 0.16, h - 0.056, 51),
-        isoPt(ox, oy, 1.18, h - 0.056, 51),
-        isoPt(ox, oy, 1.18, h - 0.056, 14),
-        isoPt(ox, oy, 0.16, h - 0.056, 14),
-      ],
-      '#0B1526',
-      '#334155',
-      1.2,
-    );
+  if (!isRear) {
+    // Dark recessed coolant manifold window on front face (aligned with rotBox!)
+    const winU0 = rotated ? 2 - 1.18 : 0.16;
+    const winU1 = rotated ? 2 - 0.16 : 1.18;
+    drawFacePoly(ctx, ox, oy, mainFace, 0.944, winU0, winU1, 14, 51, '#0B1526', '#334155', 1.2);
 
     // Glowing cyan supply & warm return vertical coolant tubes inside window
     for (let i = 0; i < 3; i++) {
-      const tx = 0.3 + i * 0.28;
-      const pTop = isoPt(ox, oy, tx, h - 0.052, 48);
-      const pBot = isoPt(ox, oy, tx, h - 0.052, 16);
-      ctx.strokeStyle = i === 2 ? '#FB923C' : SHADES.upsCyan;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.moveTo(pTop.x, pTop.y);
-      ctx.lineTo(pBot.x, pBot.y);
-      ctx.stroke();
-
-      ctx.strokeStyle = i === 2 ? '#FED7AA' : '#CFFAFE';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pTop.x, pTop.y);
-      ctx.lineTo(pBot.x, pBot.y);
-      ctx.stroke();
+      const uRaw = 0.3 + i * 0.28;
+      const u = rotated ? 2 - uRaw : uRaw;
+      drawFaceLine(ctx, ox, oy, mainFace, 0.948, u, 16, u, 48, i === 2 ? '#FB923C' : SHADES.upsCyan, 3.5);
+      drawFaceLine(ctx, ox, oy, mainFace, 0.95, u, 16, u, 48, i === 2 ? '#FED7AA' : '#CFFAFE', 1);
     }
 
-    // Right-side telemetry panel + dual circular pressure gauges
-    drawIsoBox(ctx, ox, oy, 1.3, h - 0.09, 0.56, 0.06, 20, 48, '#1E293B', '#0F172A', '#020617');
-    for (const gx of [1.44, 1.72]) {
-      const gCenter = isoPt(ox, oy, gx, h - 0.028, 40);
+    // Telemetry panel + dual circular pressure gauges
+    const panelBox = rotBox(1.3, 0.91, 0.56, 0.06, 2, 1, rot);
+    drawIsoBox(ctx, ox, oy, panelBox.x, panelBox.y, panelBox.w, panelBox.h, 20, 48, '#1E293B', '#0F172A', '#020617');
+    for (const guRaw of [1.44, 1.72]) {
+      const gu = rotated ? 2 - guRaw : guRaw;
+      const gCenter = facePt(ox, oy, mainFace, 0.972, gu, 40);
       ctx.fillStyle = '#F8FAFC';
       ctx.beginPath();
       ctx.arc(gCenter.x, gCenter.y, 4.5, 0, Math.PI * 2);
@@ -1068,69 +1178,46 @@ function drawLiquidCoolingUnit(rotated: boolean): CachedSprite {
       ctx.lineWidth = 1;
       ctx.stroke();
     }
-    // Digital cyan readout bar below gauges
-    const lcd = isoPt(ox, oy, 1.38, h - 0.028, 28);
+    const lcd = facePt(ox, oy, mainFace, 0.972, rotated ? 2 - 1.58 : 1.42, 28);
     ctx.fillStyle = '#083344';
-    ctx.fillRect(lcd.x - 1, lcd.y - 2, 14, 7);
+    ctx.fillRect(lcd.x - 1, lcd.y - 2, 12, 7);
     ctx.fillStyle = SHADES.upsCyan;
-    ctx.fillRect(lcd.x + 1, lcd.y, 10, 2);
+    ctx.fillRect(lcd.x + 1, lcd.y, 8, 2);
   } else {
-    // Rotated CDU manifold window along right face
-    fillPoly(
-      ctx,
-      [
-        isoPt(ox, oy, w - 0.056, 0.25, 51),
-        isoPt(ox, oy, w - 0.056, 1.75, 51),
-        isoPt(ox, oy, w - 0.056, 1.75, 14),
-        isoPt(ox, oy, w - 0.056, 0.25, 14),
-      ],
-      '#0B1526',
-      '#334155',
-      1.2,
-    );
-    for (let i = 0; i < 4; i++) {
-      const ty = 0.45 + i * 0.36;
-      const pTop = isoPt(ox, oy, w - 0.052, ty, 48);
-      const pBot = isoPt(ox, oy, w - 0.052, ty, 16);
-      ctx.strokeStyle = i === 3 ? '#FB923C' : SHADES.upsCyan;
-      ctx.lineWidth = 3.5;
-      ctx.beginPath();
-      ctx.moveTo(pTop.x, pTop.y);
-      ctx.lineTo(pBot.x, pBot.y);
-      ctx.stroke();
+    // Rear service face: insulated supply/return headers & brass ball valves
+    drawFacePoly(ctx, ox, oy, mainFace, 0.944, 0.14, 1.86, 12, 50, '#334155', '#1E293B', 1.2);
+    // Horizontal insulated manifolds
+    drawFaceLine(ctx, ox, oy, mainFace, 0.948, 0.2, 42, 1.8, 42, PALETTE.pipeCold, 4);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.948, 0.2, 26, 1.8, 26, PALETTE.pipeHot, 4);
+    // Vertical service drops + brass valve squares
+    for (const vu of [0.46, 0.98, 1.5]) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.947, vu, 10, vu, 48, '#94A3B8', 2);
+      const val = facePt(ox, oy, mainFace, 0.952, vu, 34);
+      ctx.fillStyle = '#EAB308';
+      ctx.fillRect(val.x - 2, val.y - 2, 4, 4);
     }
   }
 
   // Cyan coolant header accent stripe
-  const s1 = isoPt(ox, oy, 0.1, h - 0.055, bodyH - 2);
-  const s2 = isoPt(ox, oy, w - 0.1, h - 0.055, bodyH - 2);
-  ctx.strokeStyle = SHADES.upsCyan;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(s1.x, s1.y);
-  ctx.lineTo(s2.x, s2.y);
-  ctx.stroke();
+  drawFaceLine(ctx, ox, oy, mainFace, 0.945, 0.1, bodyH - 2, 1.9, bodyH - 2, isRear ? '#94A3B8' : SHADES.upsCyan, 2);
 
   // Top dual coolant pump domes & overhead supply pipes
-  const pumpPts = rotated
-    ? [
-        [0.5, 0.55],
-        [0.5, 1.45],
-      ]
-    : [
-        [0.55, 0.5],
-        [1.45, 0.5],
-      ];
-  for (const [px, py] of pumpPts) {
-    drawIsoBox(ctx, ox, oy, px - 0.22, py - 0.22, 0.44, 0.44, bodyH, bodyH + 8, '#334155', '#1E293B', '#0F172A');
-    const dome = isoPt(ox, oy, px, py, bodyH + 9);
+  const pumpPts = [
+    rotPt(0.55, 0.5, 2, 1, rot),
+    rotPt(1.45, 0.5, 2, 1, rot),
+  ];
+  for (const pp of pumpPts) {
+    drawIsoBox(ctx, ox, oy, pp.x - 0.22, pp.y - 0.22, 0.44, 0.44, bodyH, bodyH + 8, '#334155', '#1E293B', '#0F172A');
+    const dome = isoPt(ox, oy, pp.x, pp.y, bodyH + 9);
     ctx.fillStyle = '#0EA5E9';
     ctx.beginPath();
     ctx.ellipse(dome.x, dome.y, 7, 3.5, 0, 0, Math.PI * 2);
     ctx.fill();
   }
-  const pipeL = isoPt(ox, oy, rotated ? 0.5 : 0.3, rotated ? 0.3 : 0.5, bodyH + 11);
-  const pipeR = isoPt(ox, oy, rotated ? 0.5 : 1.7, rotated ? 1.7 : 0.5, bodyH + 11);
+  const pA = rotPt(0.3, 0.5, 2, 1, rot);
+  const pB = rotPt(1.7, 0.5, 2, 1, rot);
+  const pipeL = isoPt(ox, oy, pA.x, pA.y, bodyH + 11);
+  const pipeR = isoPt(ox, oy, pB.x, pB.y, bodyH + 11);
   ctx.strokeStyle = SHADES.upsCyan;
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -1141,47 +1228,61 @@ function drawLiquidCoolingUnit(rotated: boolean): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawWallExtractor(): CachedSprite {
+function drawWallExtractor(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const onLeftWall = rot === 90 || rot === 270;
+  const mirrored = rot === 180 || rot === 270;
+  const face: 'sw' | 'se' = onLeftWall ? 'se' : 'sw';
+
   const cw = TILE_W + 20;
   const ch = 104;
   const ox = Math.round(cw / 2);
   const oy = ch - TILE_H - 6;
   const { canvas, ctx } = createOffscreen(cw, ch);
 
-  // Wall-mounted exhaust housing near wall elevation
-  drawIsoBox(ctx, ox, oy, 0.12, 0.02, 0.76, 0.36, 36, 68, '#475569', '#334155', '#1E293B');
+  // Wall-mounted exhaust housing aligned to right-back wall (y=0) or left-back wall (x=0)
+  if (onLeftWall) {
+    drawIsoBox(ctx, ox, oy, 0.02, 0.12, 0.36, 0.76, 36, 68, '#475569', '#1E293B', '#334155');
+  } else {
+    drawIsoBox(ctx, ox, oy, 0.12, 0.02, 0.76, 0.36, 36, 68, '#475569', '#334155', '#1E293B');
+  }
 
-  // Dark circular fan shroud on front face
-  const center = isoPt(ox, oy, 0.5, 0.385, 52);
+  // Dark circular fan shroud on wall-facing plane (slight vertical squash for perspective)
+  const centerU = mirrored ? 0.44 : 0.56;
+  const center = facePt(ox, oy, face, 0.385, centerU, 52);
   ctx.fillStyle = '#090D16';
   ctx.beginPath();
-  ctx.ellipse(center.x, center.y, 11, 11, 0, 0, Math.PI * 2);
+  ctx.ellipse(center.x, center.y, 10, 11, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#64748B';
+  ctx.strokeStyle = mirrored ? '#94A3B8' : '#64748B';
   ctx.lineWidth = 2;
   ctx.stroke();
 
   // Mounting bolts
   ctx.fillStyle = '#CBD5E1';
-  ctx.fillRect(center.x - 13, center.y - 11, 2, 2);
-  ctx.fillRect(center.x + 11, center.y - 11, 2, 2);
-  ctx.fillRect(center.x - 13, center.y + 9, 2, 2);
-  ctx.fillRect(center.x + 11, center.y + 9, 2, 2);
+  ctx.fillRect(center.x - 12, center.y - 11, 2, 2);
+  ctx.fillRect(center.x + 10, center.y - 11, 2, 2);
+  ctx.fillRect(center.x - 12, center.y + 9, 2, 2);
+  ctx.fillRect(center.x + 10, center.y + 9, 2, 2);
 
-  // Power conduit drop line
-  const cTop = isoPt(ox, oy, 0.85, 0.06, 68);
-  const cBot = isoPt(ox, oy, 0.85, 0.06, 86);
-  ctx.strokeStyle = '#64748B';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(cTop.x, cTop.y);
-  ctx.lineTo(cBot.x, cBot.y);
-  ctx.stroke();
+  // Power conduit drop line (switches side when mirrored 180/270)
+  const condU = mirrored ? 0.15 : 0.85;
+  drawFaceLine(ctx, ox, oy, face, 0.06, condU, 68, condU, 86, '#64748B', 2);
+
+  // Small status LED opposite the conduit
+  const led = facePt(ox, oy, face, 0.39, mirrored ? 0.78 : 0.22, 62);
+  ctx.fillStyle = mirrored ? PALETTE.energy : PALETTE.money;
+  ctx.fillRect(led.x - 1, led.y - 1, 3, 2);
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawSplitAc(): CachedSprite {
+function drawSplitAc(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const onLeftWall = rot === 90 || rot === 270;
+  const mirrored = rot === 180 || rot === 270;
+  const face: 'sw' | 'se' = onLeftWall ? 'se' : 'sw';
+
   const cw = TILE_W + 24;
   const ch = 112;
   const ox = Math.round(cw / 2);
@@ -1189,14 +1290,18 @@ function drawSplitAc(): CachedSprite {
   const { canvas, ctx } = createOffscreen(cw, ch);
 
   // Brushed industrial white/light-slate indoor wall unit
-  drawIsoBox(ctx, ox, oy, 0.04, 0.02, 0.92, 0.34, 46, 68, '#E2E8F0', '#CBD5E1', '#94A3B8');
+  if (onLeftWall) {
+    drawIsoBox(ctx, ox, oy, 0.02, 0.04, 0.34, 0.92, 46, 68, '#E2E8F0', '#94A3B8', '#CBD5E1');
+  } else {
+    drawIsoBox(ctx, ox, oy, 0.04, 0.02, 0.92, 0.34, 46, 68, '#E2E8F0', '#CBD5E1', '#94A3B8');
+  }
 
   // Intake grille slots along top face
   ctx.strokeStyle = '#475569';
   ctx.lineWidth = 1;
   for (let i = 0.14; i <= 0.82; i += 0.12) {
-    const a = isoPt(ox, oy, i, 0.08, 68);
-    const b = isoPt(ox, oy, i, 0.28, 68);
+    const a = onLeftWall ? isoPt(ox, oy, 0.08, i, 68) : isoPt(ox, oy, i, 0.08, 68);
+    const b = onLeftWall ? isoPt(ox, oy, 0.28, i, 68) : isoPt(ox, oy, i, 0.28, 68);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
@@ -1204,47 +1309,30 @@ function drawSplitAc(): CachedSprite {
   }
 
   // Front louver vent slot
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.12, 0.365, 53),
-      isoPt(ox, oy, 0.88, 0.365, 53),
-      isoPt(ox, oy, 0.88, 0.365, 48),
-      isoPt(ox, oy, 0.12, 0.365, 48),
-    ],
-    '#0F172A',
-    '#475569',
-    1,
-  );
+  drawFacePoly(ctx, ox, oy, face, 0.365, 0.12, 0.88, 48, 53, '#0F172A', '#475569', 1);
 
-  // Cold cyan accent bar + LED readout
-  const l1 = isoPt(ox, oy, 0.2, 0.365, 60);
-  const l2 = isoPt(ox, oy, 0.56, 0.365, 60);
-  ctx.strokeStyle = PALETTE.pipeCold;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(l1.x, l1.y);
-  ctx.lineTo(l2.x, l2.y);
-  ctx.stroke();
+  // Cold cyan accent bar + LED readout (swapped side for mirrored 180/270)
+  const barU0 = mirrored ? 0.44 : 0.2;
+  const barU1 = mirrored ? 0.8 : 0.56;
+  drawFaceLine(ctx, ox, oy, face, 0.365, barU0, 60, barU1, 60, PALETTE.pipeCold, 2);
 
-  const led = isoPt(ox, oy, 0.78, 0.365, 60);
-  ctx.fillStyle = PALETTE.money;
+  const led = facePt(ox, oy, face, 0.365, mirrored ? 0.22 : 0.78, 60);
+  ctx.fillStyle = mirrored ? PALETTE.compute : PALETTE.money;
   ctx.fillRect(led.x, led.y, 3, 2);
 
   // Insulated copper refrigerant line descending down wall
-  const p1 = isoPt(ox, oy, 0.9, 0.12, 46);
-  const p2 = isoPt(ox, oy, 0.9, 0.12, 2);
-  ctx.strokeStyle = '#64748B';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.moveTo(p1.x, p1.y);
-  ctx.lineTo(p2.x, p2.y);
-  ctx.stroke();
+  const pipeU = mirrored ? 0.1 : 0.9;
+  drawFaceLine(ctx, ox, oy, face, 0.12, pipeU, 2, pipeU, 46, '#64748B', 3);
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawChillerCompact(rotated: boolean): CachedSprite {
+function drawChillerCompact(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
+  const sideFace: 'sw' | 'se' = rotated ? 'sw' : 'se';
   const w = rotated ? 1 : 2;
   const h = rotated ? 2 : 1;
   const cw = (w + h) * HALF_TILE_W + 30;
@@ -1257,90 +1345,50 @@ function drawChillerCompact(rotated: boolean): CachedSprite {
   drawIsoBox(ctx, ox, oy, 0.04, 0.04, w - 0.08, h - 0.08, 0, 7, '#27272A', '#18181B', '#09090B');
 
   // Hazard yellow stripe along skid front
-  const hs1 = isoPt(ox, oy, 0.08, h - 0.038, 4);
-  const hs2 = isoPt(ox, oy, w - 0.08, h - 0.038, 4);
-  ctx.strokeStyle = SHADES.hazardYellow;
-  ctx.lineWidth = 2;
   ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(hs1.x, hs1.y);
-  ctx.lineTo(hs2.x, hs2.y);
-  ctx.stroke();
+  drawFaceLine(ctx, ox, oy, mainFace, 0.962, 0.08, 4, 1.92, 4, SHADES.hazardYellow, 2);
   ctx.setLineDash([]);
 
   // Main chiller body
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.06,
-    0.06,
-    w - 0.12,
-    h - 0.12,
-    7,
-    46,
-    '#64748B',
-    '#475569',
-    '#334155',
-  );
+  drawIsoBox(ctx, ox, oy, 0.06, 0.06, w - 0.12, h - 0.12, 7, 46, '#64748B', '#475569', '#334155');
 
-  // Side evaporator grille
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.15, h - 0.058, 39),
-      isoPt(ox, oy, rotated ? 0.82 : 1.35, h - 0.058, 39),
-      isoPt(ox, oy, rotated ? 0.82 : 1.35, h - 0.058, 12),
-      isoPt(ox, oy, 0.15, h - 0.058, 12),
-    ],
-    '#0F172A',
-    '#1E293B',
-    1,
-  );
-
-  // Horizontal condenser fins
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1;
-  for (let z = 16; z < 38; z += 4) {
-    const a = isoPt(ox, oy, 0.17, h - 0.055, z);
-    const b = isoPt(ox, oy, rotated ? 0.8 : 1.33, h - 0.055, z);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-
-  // Hot (red) and Cold (blue) manifold pipes on right face
-  const hot1 = isoPt(ox, oy, w - 0.04, 0.25, 10);
-  const hot2 = isoPt(ox, oy, w - 0.04, 0.25, 42);
-  ctx.strokeStyle = PALETTE.pipeHot;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(hot1.x, hot1.y);
-  ctx.lineTo(hot2.x, hot2.y);
-  ctx.stroke();
-
-  const cold1 = isoPt(ox, oy, w - 0.04, 0.55, 10);
-  const cold2 = isoPt(ox, oy, w - 0.04, 0.55, 42);
-  ctx.strokeStyle = PALETTE.pipeCold;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(cold1.x, cold1.y);
-  ctx.lineTo(cold2.x, cold2.y);
-  ctx.stroke();
-
-  // Digital status panel
-  if (!rotated) {
-    drawIsoBox(ctx, ox, oy, 1.48, h - 0.12, 0.32, 0.06, 22, 34, '#0B1120', '#020617', '#1E293B');
-    const lcd = isoPt(ox, oy, 1.56, h - 0.055, 29);
+  if (!isRear) {
+    // Evaporator grille + digital control LCD on front face (aligned with rotBox!)
+    const grU0 = rotated ? 2 - 1.35 : 0.15;
+    const grU1 = rotated ? 2 - 0.15 : 1.35;
+    drawFacePoly(ctx, ox, oy, mainFace, 0.942, grU0, grU1, 12, 39, '#0F172A', '#1E293B', 1);
+    for (let z = 16; z < 38; z += 4) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.945, grU0 + 0.02, z, grU1 - 0.02, z, '#334155', 1);
+    }
+    const lcdBox = rotBox(1.48, 0.88, 0.32, 0.06, 2, 1, rot);
+    drawIsoBox(ctx, ox, oy, lcdBox.x, lcdBox.y, lcdBox.w, lcdBox.h, 22, 34, '#0B1120', '#020617', '#1E293B');
+    const lcd = facePt(ox, oy, mainFace, 0.945, rotated ? 2 - 1.64 : 1.56, 29);
     ctx.fillStyle = PALETTE.compute;
     ctx.fillRect(lcd.x, lcd.y, 7, 3);
+  } else {
+    // Rear compressor access hatches + insulated return louver bays
+    for (const u of [0.16, 1.06]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 0.942, u, u + 0.78, 12, 39, '#1E293B', '#0F172A', 1);
+      for (let z = 16; z < 38; z += 5) {
+        drawFaceLine(ctx, ox, oy, mainFace, 0.945, u + 0.06, z, u + 0.72, z, '#475569', 1);
+      }
+    }
+    // Red/blue rear header taps
+    drawFaceLine(ctx, ox, oy, mainFace, 0.948, 0.42, 10, 0.42, 42, PALETTE.pipeHot, 3);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.948, 0.68, 10, 0.68, 42, PALETTE.pipeCold, 3);
   }
 
+  // Hot (red) and Cold (blue) manifold pipes on side face
+  const hotPipeU = isRear ? 0.75 : 0.25;
+  const coldPipeU = isRear ? 0.45 : 0.55;
+  drawFaceLine(ctx, ox, oy, sideFace, 1.96, hotPipeU, 10, hotPipeU, 42, PALETTE.pipeHot, 4);
+  drawFaceLine(ctx, ox, oy, sideFace, 1.96, coldPipeU, 10, coldPipeU, 42, PALETTE.pipeCold, 4);
+
   // Dual fan shroud rings on top (animated blades drawn in effects.ts)
-  const fanCenters = rotated
-    ? [isoPt(ox, oy, 0.5, 0.52, 46), isoPt(ox, oy, 0.5, 1.42, 46)]
-    : [isoPt(ox, oy, 0.52, 0.5, 46), isoPt(ox, oy, 1.42, 0.5, 46)];
+  const fanCenters = [
+    rotPt(0.52, 0.5, 2, 1, rot),
+    rotPt(1.42, 0.5, 2, 1, rot),
+  ].map((p) => isoPt(ox, oy, p.x, p.y, 46));
   for (const fc of fanCenters) {
     ctx.fillStyle = '#090D16';
     ctx.beginPath();
@@ -1354,7 +1402,11 @@ function drawChillerCompact(rotated: boolean): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawFounderDesk(rotated: boolean): CachedSprite {
+function drawFounderDesk(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
   const w = rotated ? 1 : 2;
   const h = rotated ? 2 : 1;
   const cw = (w + h) * HALF_TILE_W + 28;
@@ -1363,110 +1415,165 @@ function drawFounderDesk(rotated: boolean): CachedSprite {
   const oy = ch - (w + h) * HALF_TILE_H - 12;
   const { canvas, ctx } = createOffscreen(cw, ch);
 
-  // Rolling office chair tucked in front
-  const cx = rotated ? 0.85 : 0.95;
-  const cy = rotated ? 0.95 : 0.78;
-  drawIsoBox(ctx, ox, oy, cx - 0.14, cy - 0.12, 0.28, 0.28, 0, 11, '#1F2937', '#111827', '#090D16');
-  drawIsoBox(ctx, ox, oy, cx - 0.18, cy - 0.18, 0.36, 0.36, 11, 15, '#334155', '#1E293B', '#0F172A');
-  drawIsoBox(ctx, ox, oy, cx - 0.18, cy + 0.12, 0.36, 0.08, 15, 31, '#475569', '#334155', '#1E293B');
+  const chairBase = rotBox(0.81, 0.66, 0.28, 0.28, 2, 1, rot);
+  const chairSeat = rotBox(0.77, 0.6, 0.36, 0.36, 2, 1, rot);
+  const chairBack = rotBox(0.77, 0.9, 0.36, 0.08, 2, 1, rot);
 
-  // Desk legs
-  const legPos = rotated
-    ? [
-        [0.12, 0.12],
-        [0.12, 1.78],
-      ]
-    : [
-        [0.12, 0.12],
-        [1.78, 0.12],
-      ];
-  for (const [lx, ly] of legPos) {
-    drawIsoBox(ctx, ox, oy, lx, ly, 0.1, 0.65, 0, 24, '#334155', '#1E293B', '#0F172A');
+  const drawChairLower = () => {
+    drawIsoBox(ctx, ox, oy, chairBase.x, chairBase.y, chairBase.w, chairBase.h, 0, 11, '#1F2937', '#111827', '#090D16');
+    drawIsoBox(ctx, ox, oy, chairSeat.x, chairSeat.y, chairSeat.w, chairSeat.h, 11, 15, '#334155', '#1E293B', '#0F172A');
+  };
+  const drawChairBack = () => {
+    drawIsoBox(ctx, ox, oy, chairBack.x, chairBack.y, chairBack.w, chairBack.h, 15, 31, '#475569', '#334155', '#1E293B');
+  };
+
+  // For rear rotations (180/270), chair sits behind desk (farther from camera)
+  if (isRear) {
+    drawChairLower();
+    drawChairBack();
+  }
+
+  // Desk legs rotated around (2, 1)
+  const legBoxes = [
+    rotBox(0.12, 0.12, 0.1, 0.65, 2, 1, rot),
+    rotBox(1.78, 0.12, 0.1, 0.65, 2, 1, rot),
+  ].sort((a, b) => a.x + a.w * 0.5 + a.y + a.h * 0.5 - (b.x + b.w * 0.5 + b.y + b.h * 0.5));
+  for (const leg of legBoxes) {
+    drawIsoBox(ctx, ox, oy, leg.x, leg.y, leg.w, leg.h, 0, 24, '#334155', '#1E293B', '#0F172A');
+  }
+
+  if (!isRear) {
+    drawChairLower();
   }
 
   // Warm wooden desktop
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.04,
-    0.04,
-    w - 0.08,
-    h - 0.08,
-    24,
-    28,
-    '#B08253',
-    '#8C6239',
-    '#5E3F24',
-  );
+  drawIsoBox(ctx, ox, oy, 0.04, 0.04, w - 0.08, h - 0.08, 24, 28, '#B08253', '#8C6239', '#5E3F24');
 
-  // Dual glowing coding monitors
-  drawIsoBox(ctx, ox, oy, 0.32, 0.12, 0.56, 0.08, 30, 48, '#334155', '#0F172A', '#1E293B');
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 0.36, 0.205, 46),
-      isoPt(ox, oy, 0.84, 0.205, 46),
-      isoPt(ox, oy, 0.84, 0.205, 32),
-      isoPt(ox, oy, 0.36, 0.205, 32),
-    ],
-    '#0C4A6E',
-  );
-  // Crisp green/cyan code lines
-  ctx.strokeStyle = PALETTE.compute;
-  ctx.lineWidth = 1;
-  for (let z = 35; z <= 43; z += 3) {
-    const a = isoPt(ox, oy, 0.4, 0.208, z);
-    const b = isoPt(ox, oy, z === 38 ? 0.78 : 0.66, 0.208, z);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+  // Desk accessories defined in canonical (2x1, monitors along y=0.12 facing +Y)
+  const mon1 = rotBox(0.32, 0.12, 0.56, 0.08, 2, 1, rot);
+  const mon2 = rotBox(1.0, 0.14, 0.52, 0.08, 2, 1, rot);
+  const kbd = rotBox(0.52, 0.46, 0.52, 0.18, 2, 1, rot);
+  const mouse = rotBox(1.12, 0.48, 0.12, 0.16, 2, 1, rot);
+  const mug = rotBox(1.62, 0.46, 0.12, 0.12, 2, 1, rot);
+  const lampBase = rotBox(0.12, 0.16, 0.14, 0.14, 2, 1, rot);
+  const lampHeadPt = rotPt(0.22, 0.26, 2, 1, rot);
+
+  const depthOf = (b: { x: number; y: number; w: number; h: number }) =>
+    b.x + b.w * 0.5 + (b.y + b.h * 0.5);
+
+  const deskProps: Array<{ depth: number; draw: () => void }> = [
+    {
+      depth: depthOf(mon1),
+      draw: () => {
+        // Stand stem
+        const st = rotBox(0.56, 0.14, 0.08, 0.05, 2, 1, rot);
+        drawIsoBox(ctx, ox, oy, st.x, st.y, st.w, st.h, 28, 31, '#334155', '#1E293B', '#0F172A');
+        drawIsoBox(ctx, ox, oy, mon1.x, mon1.y, mon1.w, mon1.h, 30, 48, '#334155', '#0F172A', '#1E293B');
+        if (!isRear) {
+          // Glowing cyan code screen facing chair (+Y / +X)
+          const pPlane = mainFace === 'sw' ? mon1.y + mon1.h + 0.004 : mon1.x + mon1.w + 0.004;
+          const u0 = mainFace === 'sw' ? mon1.x + 0.04 : mon1.y + 0.04;
+          const u1 = mainFace === 'sw' ? mon1.x + mon1.w - 0.04 : mon1.y + mon1.h - 0.04;
+          drawFacePoly(ctx, ox, oy, mainFace, pPlane, u0, u1, 32, 46, '#0C4A6E');
+          for (let z = 35; z <= 43; z += 3) {
+            const lineLen = (u1 - u0) * (z === 38 ? 0.85 : 0.62);
+            drawFaceLine(ctx, ox, oy, mainFace, pPlane + 0.003, u0 + 0.04, z, u0 + 0.04 + lineLen, z, PALETTE.compute, 1);
+          }
+        } else {
+          // Monitor back casing + vent slot + cable drop
+          const pPlane = mainFace === 'sw' ? mon1.y + mon1.h + 0.004 : mon1.x + mon1.w + 0.004;
+          const uMid = mainFace === 'sw' ? mon1.x + mon1.w * 0.5 : mon1.y + mon1.h * 0.5;
+          drawFaceLine(ctx, ox, oy, mainFace, pPlane, uMid - 0.14, 42, uMid + 0.14, 42, '#475569', 1.5);
+          drawFaceLine(ctx, ox, oy, mainFace, pPlane, uMid, 28, uMid, 38, '#64748B', 1.2);
+          const ledBack = facePt(ox, oy, mainFace, pPlane + 0.003, uMid, 33);
+          ctx.fillStyle = PALETTE.compute;
+          ctx.fillRect(ledBack.x, ledBack.y, 2, 2);
+        }
+      },
+    },
+    {
+      depth: depthOf(mon2),
+      draw: () => {
+        const st = rotBox(1.22, 0.16, 0.08, 0.05, 2, 1, rot);
+        drawIsoBox(ctx, ox, oy, st.x, st.y, st.w, st.h, 28, 31, '#334155', '#1E293B', '#0F172A');
+        drawIsoBox(ctx, ox, oy, mon2.x, mon2.y, mon2.w, mon2.h, 30, 47, '#334155', '#0F172A', '#1E293B');
+        if (!isRear) {
+          const pPlane = mainFace === 'sw' ? mon2.y + mon2.h + 0.004 : mon2.x + mon2.w + 0.004;
+          const u0 = mainFace === 'sw' ? mon2.x + 0.04 : mon2.y + 0.04;
+          const u1 = mainFace === 'sw' ? mon2.x + mon2.w - 0.04 : mon2.y + mon2.h - 0.04;
+          drawFacePoly(ctx, ox, oy, mainFace, pPlane, u0, u1, 32, 45, '#1E1B4B');
+          const g1 = facePt(ox, oy, mainFace, pPlane + 0.003, u0 + (u1 - u0) * 0.1, 35);
+          const g2 = facePt(ox, oy, mainFace, pPlane + 0.003, u0 + (u1 - u0) * 0.38, 39);
+          const g3 = facePt(ox, oy, mainFace, pPlane + 0.003, u0 + (u1 - u0) * 0.65, 37);
+          const g4 = facePt(ox, oy, mainFace, pPlane + 0.003, u0 + (u1 - u0) * 0.9, 43);
+          ctx.strokeStyle = PALETTE.money;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(g1.x, g1.y);
+          ctx.lineTo(g2.x, g2.y);
+          ctx.lineTo(g3.x, g3.y);
+          ctx.lineTo(g4.x, g4.y);
+          ctx.stroke();
+        } else {
+          const pPlane = mainFace === 'sw' ? mon2.y + mon2.h + 0.004 : mon2.x + mon2.w + 0.004;
+          const uMid = mainFace === 'sw' ? mon2.x + mon2.w * 0.5 : mon2.y + mon2.h * 0.5;
+          drawFaceLine(ctx, ox, oy, mainFace, pPlane, uMid - 0.12, 41, uMid + 0.12, 41, '#475569', 1.5);
+          drawFaceLine(ctx, ox, oy, mainFace, pPlane, uMid, 28, uMid, 37, '#64748B', 1.2);
+        }
+      },
+    },
+    {
+      depth: depthOf(kbd),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, kbd.x, kbd.y, kbd.w, kbd.h, 28, 30, '#475569', '#334155', '#1E293B'),
+    },
+    {
+      depth: depthOf(mouse),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, mouse.x, mouse.y, mouse.w, mouse.h, 28, 30, '#64748B', '#334155', '#1E293B'),
+    },
+    {
+      depth: depthOf(mug),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, mug.x, mug.y, mug.w, mug.h, 28, 34, '#F8FAFC', '#E2E8F0', '#CBD5E1'),
+    },
+    {
+      depth: depthOf(lampBase),
+      draw: () => {
+        drawIsoBox(ctx, ox, oy, lampBase.x, lampBase.y, lampBase.w, lampBase.h, 28, 30, '#1E293B', '#0F172A', '#090D16');
+        const baseC = isoPt(ox, oy, lampBase.x + lampBase.w * 0.5, lampBase.y + lampBase.h * 0.5, 30);
+        const lh = isoPt(ox, oy, lampHeadPt.x, lampHeadPt.y, 44);
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(baseC.x, baseC.y);
+        ctx.lineTo(lh.x, lh.y);
+        ctx.stroke();
+        ctx.fillStyle = PALETTE.garageLamp;
+        ctx.beginPath();
+        ctx.arc(lh.x, lh.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      },
+    },
+  ];
+
+  deskProps.sort((a, b) => a.depth - b.depth);
+  for (const p of deskProps) p.draw();
+
+  if (!isRear) {
+    drawChairBack();
   }
-
-  // Second monitor (metrics chart purple/green)
-  drawIsoBox(ctx, ox, oy, 1.0, 0.14, 0.52, 0.08, 30, 47, '#334155', '#0F172A', '#1E293B');
-  fillPoly(
-    ctx,
-    [
-      isoPt(ox, oy, 1.04, 0.225, 45),
-      isoPt(ox, oy, 1.48, 0.225, 45),
-      isoPt(ox, oy, 1.48, 0.225, 32),
-      isoPt(ox, oy, 1.04, 0.225, 32),
-    ],
-    '#1E1B4B',
-  );
-  ctx.strokeStyle = PALETTE.money;
-  ctx.beginPath();
-  const g1 = isoPt(ox, oy, 1.07, 0.228, 35);
-  const g2 = isoPt(ox, oy, 1.2, 0.228, 39);
-  const g3 = isoPt(ox, oy, 1.32, 0.228, 37);
-  const g4 = isoPt(ox, oy, 1.44, 0.228, 43);
-  ctx.moveTo(g1.x, g1.y);
-  ctx.lineTo(g2.x, g2.y);
-  ctx.lineTo(g3.x, g3.y);
-  ctx.lineTo(g4.x, g4.y);
-  ctx.stroke();
-
-  // Keyboard & mouse
-  drawIsoBox(ctx, ox, oy, 0.52, 0.42, 0.52, 0.18, 28, 30, '#475569', '#334155', '#1E293B');
-  drawIsoBox(ctx, ox, oy, 1.12, 0.44, 0.12, 0.16, 28, 30, '#64748B', '#334155', '#1E293B');
-
-  // Coffee mug
-  drawIsoBox(ctx, ox, oy, 1.62, 0.46, 0.12, 0.12, 28, 34, '#F8FAFC', '#E2E8F0', '#CBD5E1');
-
-  // Small amber desk lamp
-  drawIsoBox(ctx, ox, oy, 0.12, 0.16, 0.14, 0.14, 28, 30, '#1E293B', '#0F172A', '#090D16');
-  const lampHead = isoPt(ox, oy, 0.22, 0.26, 44);
-  ctx.fillStyle = PALETTE.garageLamp;
-  ctx.beginPath();
-  ctx.arc(lampHead.x, lampHead.y, 4, 0, Math.PI * 2);
-  ctx.fill();
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawElectricalPanel(): CachedSprite {
+function drawElectricalPanel(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  // Default rotation 0 stays on left-back wall (x=0, facing +X/SE) matching initialState!
+  const onRightWall = rot === 90 || rot === 270;
+  const mirrored = rot === 180 || rot === 270;
+  const face: 'sw' | 'se' = onRightWall ? 'sw' : 'se';
+
   const cw = TILE_W + 24;
   const ch = 120;
   const ox = Math.round(cw / 2);
@@ -1475,8 +1582,8 @@ function drawElectricalPanel(): CachedSprite {
 
   // Armored conduits up the wall
   for (const offset of [0.22, 0.45, 0.68]) {
-    const a = isoPt(ox, oy, 0.08, offset, 62);
-    const b = isoPt(ox, oy, 0.08, offset, 96);
+    const a = onRightWall ? isoPt(ox, oy, offset, 0.08, 62) : isoPt(ox, oy, 0.08, offset, 62);
+    const b = onRightWall ? isoPt(ox, oy, offset, 0.08, 96) : isoPt(ox, oy, 0.08, offset, 96);
     ctx.strokeStyle = '#64748B';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -1485,24 +1592,28 @@ function drawElectricalPanel(): CachedSprite {
     ctx.stroke();
   }
 
-  // Cabinet mounted on left-back wall (x=0 side)
-  drawIsoBox(ctx, ox, oy, 0.02, 0.14, 0.26, 0.72, 24, 66, '#94A3B8', '#64748B', '#475569');
+  // Cabinet mounted on left-back wall (x=0) or right-back wall (y=0)
+  if (onRightWall) {
+    drawIsoBox(ctx, ox, oy, 0.14, 0.02, 0.72, 0.26, 24, 66, '#94A3B8', '#475569', '#64748B');
+  } else {
+    drawIsoBox(ctx, ox, oy, 0.02, 0.14, 0.26, 0.72, 24, 66, '#94A3B8', '#64748B', '#475569');
+  }
 
-  // Yellow high-voltage warning diamond on front-right door
-  const dTop = isoPt(ox, oy, 0.285, 0.5, 56);
-  const dRight = isoPt(ox, oy, 0.285, 0.36, 48);
-  const dBot = isoPt(ox, oy, 0.285, 0.5, 42);
-  const dLeft = isoPt(ox, oy, 0.285, 0.64, 48);
+  // Yellow high-voltage warning diamond on panel door
+  const dU = mirrored ? 0.56 : 0.44;
+  const dTop = facePt(ox, oy, face, 0.285, dU, 56);
+  const dRight = facePt(ox, oy, face, 0.285, dU - 0.14, 48);
+  const dBot = facePt(ox, oy, face, 0.285, dU, 42);
+  const dLeft = facePt(ox, oy, face, 0.285, dU + 0.14, 48);
   fillPoly(ctx, [dTop, dRight, dBot, dLeft], SHADES.hazardYellow, SHADES.hazardBlack, 1);
 
-  // Tiny lightning mark inside hazard diamond
-  const lMid = isoPt(ox, oy, 0.288, 0.5, 49);
+  const lMid = facePt(ox, oy, face, 0.288, dU, 49);
   ctx.fillStyle = SHADES.hazardBlack;
   ctx.fillRect(lMid.x - 1, lMid.y - 3, 2, 6);
 
-  // Status LEDs
-  const ledG = isoPt(ox, oy, 0.285, 0.34, 61);
-  const ledA = isoPt(ox, oy, 0.285, 0.44, 61);
+  // Status LEDs (flipped side when mirrored)
+  const ledG = facePt(ox, oy, face, 0.285, mirrored ? 0.66 : 0.34, 61);
+  const ledA = facePt(ox, oy, face, 0.285, mirrored ? 0.56 : 0.44, 61);
   ctx.fillStyle = PALETTE.money;
   ctx.fillRect(ledG.x, ledG.y, 2, 2);
   ctx.fillStyle = PALETTE.energy;
@@ -1630,7 +1741,19 @@ function drawGarageDoor(): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawOfficeGlass(w = 3, h = 2, corporate = false): CachedSprite {
+function drawOfficeGlass(
+  baseW = 3,
+  baseH = 2,
+  corporate = false,
+  rotation: GridRotation = 0,
+): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const w = rotated ? baseH : baseW;
+  const h = rotated ? baseW : baseH;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
+
   const cw = (w + h) * HALF_TILE_W + 40;
   const ch = (w + h) * HALF_TILE_H + 120;
   const ox = h * HALF_TILE_W + 20;
@@ -1653,12 +1776,14 @@ function drawOfficeGlass(w = 3, h = 2, corporate = false): CachedSprite {
     corporate ? '#241C17' : '#33261B',
   );
 
+  // Interior furniture rotated cleanly inside (baseW x baseH)
   if (corporate) {
-    // Sleek conference table + dual executive chairs + glowing display screen
-    drawIsoBox(ctx, ox, oy, 0.9, 0.55, 2.0, 0.72, 4, 21, '#334155', '#1E293B', '#0F172A');
-    // Subtle cyan centerpiece strip on table
-    const tStripA = isoPt(ox, oy, 1.15, 0.91, 21.5);
-    const tStripB = isoPt(ox, oy, 2.65, 0.91, 21.5);
+    const tbl = rotBox(0.9, 0.55, Math.max(0.8, baseW - 1.0), 0.72, baseW, baseH, rot);
+    drawIsoBox(ctx, ox, oy, tbl.x, tbl.y, tbl.w, tbl.h, 4, 21, '#334155', '#1E293B', '#0F172A');
+    const sA = rotPt(1.15, 0.91, baseW, baseH, rot);
+    const sB = rotPt(Math.max(1.5, baseW - 0.35), 0.91, baseW, baseH, rot);
+    const tStripA = isoPt(ox, oy, sA.x, sA.y, 21.5);
+    const tStripB = isoPt(ox, oy, sB.x, sB.y, 21.5);
     ctx.strokeStyle = hexToRgba(SHADES.corpAccent, 0.7);
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -1666,44 +1791,26 @@ function drawOfficeGlass(w = 3, h = 2, corporate = false): CachedSprite {
     ctx.lineTo(tStripB.x, tStripB.y);
     ctx.stroke();
 
-    // Chairs behind table
     for (const cx of [1.25, 2.25]) {
-      drawIsoBox(ctx, ox, oy, cx, 0.25, 0.34, 0.24, 4, 15, '#1E293B', '#0F172A', '#020617');
-      drawIsoBox(ctx, ox, oy, cx, 0.2, 0.34, 0.08, 15, 28, '#475569', '#334155', '#1E293B');
+      const chSeat = rotBox(cx, 0.25, 0.34, 0.24, baseW, baseH, rot);
+      const chBack = rotBox(cx, 0.2, 0.34, 0.08, baseW, baseH, rot);
+      drawIsoBox(ctx, ox, oy, chSeat.x, chSeat.y, chSeat.w, chSeat.h, 4, 15, '#1E293B', '#0F172A', '#020617');
+      drawIsoBox(ctx, ox, oy, chBack.x, chBack.y, chBack.w, chBack.h, 15, 28, '#475569', '#334155', '#1E293B');
     }
 
-    // Laptop on table
-    drawIsoBox(ctx, ox, oy, 1.55, 0.68, 0.44, 0.08, 22, 33, '#1E293B', '#0F172A', '#020617');
-    fillPoly(
-      ctx,
-      [
-        isoPt(ox, oy, 1.59, 0.765, 31),
-        isoPt(ox, oy, 1.95, 0.765, 31),
-        isoPt(ox, oy, 1.95, 0.765, 24),
-        isoPt(ox, oy, 1.59, 0.765, 24),
-      ],
-      SHADES.corpAccent,
-    );
+    const lap = rotBox(1.55, 0.68, 0.44, 0.08, baseW, baseH, rot);
+    drawIsoBox(ctx, ox, oy, lap.x, lap.y, lap.w, lap.h, 22, 33, '#1E293B', '#0F172A', '#020617');
   } else {
-    // Interior mini desk + glowing cyan monitor
-    drawIsoBox(ctx, ox, oy, 0.9, 0.35, 1.25, 0.55, 4, 22, '#9A744C', '#6E5032', '#4D3722');
-    drawIsoBox(ctx, ox, oy, 1.2, 0.42, 0.48, 0.08, 23, 35, '#1E293B', '#0F172A', '#020617');
-    fillPoly(
-      ctx,
-      [
-        isoPt(ox, oy, 1.24, 0.51, 33),
-        isoPt(ox, oy, 1.64, 0.51, 33),
-        isoPt(ox, oy, 1.64, 0.51, 25),
-        isoPt(ox, oy, 1.24, 0.51, 25),
-      ],
-      PALETTE.compute,
-    );
+    const desk = rotBox(0.9, 0.35, Math.min(1.25, baseW - 1.2), 0.55, baseW, baseH, rot);
+    const mon = rotBox(1.2, 0.42, 0.48, 0.08, baseW, baseH, rot);
+    drawIsoBox(ctx, ox, oy, desk.x, desk.y, desk.w, desk.h, 4, 22, '#9A744C', '#6E5032', '#4D3722');
+    drawIsoBox(ctx, ox, oy, mon.x, mon.y, mon.w, mon.h, 23, 35, '#1E293B', '#0F172A', '#020617');
   }
 
-  // Potted office plant in back corner
-  const plantX = w - 0.65;
-  drawIsoBox(ctx, ox, oy, plantX, 0.3, 0.35, 0.35, 4, 15, '#78350F', '#92400E', '#451A03');
-  const leaf = isoPt(ox, oy, plantX + 0.17, 0.48, 24);
+  // Potted office plant rotated cleanly inside corner
+  const pot = rotBox(baseW - 0.65, 0.3, 0.35, 0.35, baseW, baseH, rot);
+  drawIsoBox(ctx, ox, oy, pot.x, pot.y, pot.w, pot.h, 4, 15, '#78350F', '#92400E', '#451A03');
+  const leaf = isoPt(ox, oy, pot.x + pot.w * 0.5, pot.y + pot.h * 0.5, 24);
   ctx.fillStyle = '#16A34A';
   ctx.beginPath();
   ctx.arc(leaf.x, leaf.y, 9, 0, Math.PI * 2);
@@ -1713,85 +1820,88 @@ function drawOfficeGlass(w = 3, h = 2, corporate = false): CachedSprite {
   ctx.arc(leaf.x - 2, leaf.y - 3, 5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Glass partition walls (front-left along y=h, front-right along x=w)
+  // Glass partition wall along the camera-facing long side
   const wallH = corporate ? 66 : 62;
   const glassTint = corporate ? SHADES.corpGlassTint : SHADES.indGlassTint;
-  fillPoly(
+  const wallPlane = (mainFace === 'sw' ? h : w) - 0.04;
+  const wallLen = mainFace === 'sw' ? w : h;
+
+  drawFacePoly(
     ctx,
-    [
-      isoPt(ox, oy, 0.04, h - 0.04, wallH),
-      isoPt(ox, oy, w - 0.04, h - 0.04, wallH),
-      isoPt(ox, oy, w - 0.04, h - 0.04, 4),
-      isoPt(ox, oy, 0.04, h - 0.04, 4),
-    ],
-    hexToRgba(glassTint, corporate ? 0.24 : 0.28),
+    ox,
+    oy,
+    mainFace,
+    wallPlane,
+    0.04,
+    wallLen - 0.04,
+    4,
+    wallH,
+    hexToRgba(glassTint, isRear ? 0.18 : corporate ? 0.24 : 0.28),
     corporate ? '#64748B' : '#475569',
     2,
   );
 
-  // Subtle horizontal frosted privacy stripe for corporate lab glass
   if (corporate) {
-    fillPoly(
+    drawFacePoly(
       ctx,
-      [
-        isoPt(ox, oy, 0.06, h - 0.036, 30),
-        isoPt(ox, oy, w - 0.06, h - 0.036, 30),
-        isoPt(ox, oy, w - 0.06, h - 0.036, 20),
-        isoPt(ox, oy, 0.06, h - 0.036, 20),
-      ],
+      ox,
+      oy,
+      mainFace,
+      wallPlane + 0.004,
+      0.06,
+      wallLen - 0.06,
+      20,
+      30,
       hexToRgba('#E0F2FE', 0.16),
     );
   }
 
-  // Glass door frame & handle near left corner
-  fillPoly(
+  // Door frame (flips side when rear/180/270)
+  const doorU0 = isRear ? wallLen - 0.95 : 0.35;
+  const doorU1 = doorU0 + 0.6;
+  drawFacePoly(
     ctx,
-    [
-      isoPt(ox, oy, 0.35, h - 0.038, wallH - 6),
-      isoPt(ox, oy, 0.95, h - 0.038, wallH - 6),
-      isoPt(ox, oy, 0.95, h - 0.038, 4),
-      isoPt(ox, oy, 0.35, h - 0.038, 4),
-    ],
+    ox,
+    oy,
+    mainFace,
+    wallPlane + 0.002,
+    doorU0,
+    doorU1,
+    4,
+    wallH - 6,
     hexToRgba('#67E8F9', 0.16),
     '#64748B',
     1.5,
   );
 
   // Specular diagonal glass streaks
-  ctx.strokeStyle = hexToRgba('#E0F2FE', 0.38);
-  ctx.lineWidth = 3;
-  for (let sx = 1.2; sx < w - 0.4; sx += 0.9) {
-    const a = isoPt(ox, oy, sx, h - 0.035, 16);
-    const b = isoPt(ox, oy, sx + 0.32, h - 0.035, Math.min(wallH - 8, 52));
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+  for (let su = 1.2; su < wallLen - 0.4; su += 0.9) {
+    drawFaceLine(
+      ctx,
+      ox,
+      oy,
+      mainFace,
+      wallPlane + 0.005,
+      su,
+      16,
+      su + 0.32,
+      Math.min(wallH - 8, 52),
+      hexToRgba('#E0F2FE', 0.38),
+      3,
+    );
   }
 
-  // Anodized dark aluminum mullions
-  ctx.strokeStyle = corporate ? '#475569' : '#334155';
-  ctx.lineWidth = 3;
-  for (let mx = 0.04; mx <= w - 0.04; mx += 1.0) {
-    const clampedX = Math.min(w - 0.04, mx);
-    const top = isoPt(ox, oy, clampedX, h - 0.04, wallH);
-    const bot = isoPt(ox, oy, clampedX, h - 0.04, 4);
-    ctx.beginPath();
-    ctx.moveTo(top.x, top.y);
-    ctx.lineTo(bot.x, bot.y);
-    ctx.stroke();
+  // Anodized mullions
+  const mullionColor = corporate ? '#475569' : '#334155';
+  for (let mu = 0.04; mu <= wallLen - 0.04; mu += 1.0) {
+    drawFaceLine(ctx, ox, oy, mainFace, wallPlane, Math.min(wallLen - 0.04, mu), 4, Math.min(wallLen - 0.04, mu), wallH, mullionColor, 3);
   }
-  const endTop = isoPt(ox, oy, w - 0.04, h - 0.04, wallH);
-  const endBot = isoPt(ox, oy, w - 0.04, h - 0.04, 4);
-  ctx.beginPath();
-  ctx.moveTo(endTop.x, endTop.y);
-  ctx.lineTo(endBot.x, endBot.y);
-  ctx.stroke();
+  drawFaceLine(ctx, ox, oy, mainFace, wallPlane, wallLen - 0.04, 4, wallLen - 0.04, wallH, mullionColor, 3);
 
-  // Sleek top beam + corporate LED soffit strip
-  const beamA = isoPt(ox, oy, 0.04, h - 0.04, wallH);
-  const beamB = isoPt(ox, oy, w - 0.04, h - 0.04, wallH);
-  const beamC = isoPt(ox, oy, w - 0.04, 0.04, wallH);
+  // Top beam
+  const beamA = facePt(ox, oy, mainFace, wallPlane, 0.04, wallH);
+  const beamB = facePt(ox, oy, mainFace, wallPlane, wallLen - 0.04, wallH);
+  const beamC = isoPt(ox, oy, mainFace === 'sw' ? w - 0.04 : 0.04, mainFace === 'sw' ? 0.04 : h - 0.04, wallH);
   ctx.strokeStyle = corporate ? '#94A3B8' : '#64748B';
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -1878,86 +1988,143 @@ function drawShelfBoxesProp(): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawSofaRugProp(): CachedSprite {
-  const cw = 114;
-  const ch = 88;
-  const ox = 57;
-  const oy = 42;
+function drawSofaRug(rotation: GridRotation = 0): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const w = rotated ? 1 : 2;
+  const h = rotated ? 2 : 1;
+  const cw = (w + h) * HALF_TILE_W + 24;
+  const ch = (w + h) * HALF_TILE_H + 62;
+  const ox = h * HALF_TILE_W + 12;
+  const oy = ch - (w + h) * HALF_TILE_H - 10;
   const { canvas, ctx } = createOffscreen(cw, ch);
 
-  // Warm crimson patterned startup rug with gold geometric border
+  // Warm crimson patterned startup rug filling the 2x1 / 1x2 footprint
+  const rug = rotBox(0.04, 0.04, 1.92, 0.92, 2, 1, rot);
   fillPoly(
     ctx,
     [
-      isoPt(ox, oy, 0.0, 0.0, 1),
-      isoPt(ox, oy, 1.45, 0.0, 1),
-      isoPt(ox, oy, 1.45, 0.95, 1),
-      isoPt(ox, oy, 0.0, 0.95, 1),
+      isoPt(ox, oy, rug.x, rug.y, 1),
+      isoPt(ox, oy, rug.x + rug.w, rug.y, 1),
+      isoPt(ox, oy, rug.x + rug.w, rug.y + rug.h, 1),
+      isoPt(ox, oy, rug.x, rug.y + rug.h, 1),
     ],
     SHADES.rugCrimson,
     SHADES.rugGold,
     1.5,
   );
+  const rugIn = rotBox(0.16, 0.14, 1.68, 0.72, 2, 1, rot);
   fillPoly(
     ctx,
     [
-      isoPt(ox, oy, 0.14, 0.12, 1.4),
-      isoPt(ox, oy, 1.31, 0.12, 1.4),
-      isoPt(ox, oy, 1.31, 0.83, 1.4),
-      isoPt(ox, oy, 0.14, 0.83, 1.4),
+      isoPt(ox, oy, rugIn.x, rugIn.y, 1.4),
+      isoPt(ox, oy, rugIn.x + rugIn.w, rugIn.y, 1.4),
+      isoPt(ox, oy, rugIn.x + rugIn.w, rugIn.y + rugIn.h, 1.4),
+      isoPt(ox, oy, rugIn.x, rugIn.y + rugIn.h, 1.4),
     ],
     hexToRgba(SHADES.garageRugAccent, 0.45),
     hexToRgba('#FEF3C7', 0.45),
     1,
   );
   // Inner diamond rug motif
+  const d0 = rotPt(1.0, 0.24, 2, 1, rot);
+  const d1 = rotPt(1.38, 0.5, 2, 1, rot);
+  const d2 = rotPt(1.0, 0.76, 2, 1, rot);
+  const d3 = rotPt(0.62, 0.5, 2, 1, rot);
   fillPoly(
     ctx,
     [
-      isoPt(ox, oy, 0.72, 0.2, 1.6),
-      isoPt(ox, oy, 1.05, 0.48, 1.6),
-      isoPt(ox, oy, 0.72, 0.76, 1.6),
-      isoPt(ox, oy, 0.39, 0.48, 1.6),
+      isoPt(ox, oy, d0.x, d0.y, 1.6),
+      isoPt(ox, oy, d1.x, d1.y, 1.6),
+      isoPt(ox, oy, d2.x, d2.y, 1.6),
+      isoPt(ox, oy, d3.x, d3.y, 1.6),
     ],
     hexToRgba(SHADES.rugGold, 0.38),
   );
-  // Tiny cream fringe ticks along rug edges
+  // Tiny cream fringe ticks along the front rug edge
   ctx.strokeStyle = hexToRgba('#FDE68A', 0.6);
   ctx.lineWidth = 1;
-  for (let i = 0.1; i <= 1.35; i += 0.18) {
-    const a = isoPt(ox, oy, i, 0.95, 1);
-    const b = isoPt(ox, oy, i, 1.03, 1);
+  for (let u = 0.14; u <= 1.84; u += 0.22) {
+    const aP = rotPt(u, 0.96, 2, 1, rot);
+    const bP = rotPt(u, 1.03, 2, 1, rot);
+    const a = isoPt(ox, oy, aP.x, aP.y, 1);
+    const b = isoPt(ox, oy, bP.x, bP.y, 1);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
 
-  // Warm cognac/brown tufted startup sofa on wooden feet
-  for (const [fx, fy] of [
-    [0.18, 0.1],
-    [1.1, 0.1],
-    [0.18, 0.42],
-    [1.1, 0.42],
-  ]) {
-    drawIsoBox(ctx, ox, oy, fx, fy, 0.08, 0.08, 1, 3, '#3E2723', '#271714', '#1B0F0D');
+  // Tufted startup sofa rotated cleanly around (2, 1)
+  const feet = [
+    rotBox(0.28, 0.1, 0.08, 0.08, 2, 1, rot),
+    rotBox(1.62, 0.1, 0.08, 0.08, 2, 1, rot),
+    rotBox(0.28, 0.44, 0.08, 0.08, 2, 1, rot),
+    rotBox(1.62, 0.44, 0.08, 0.08, 2, 1, rot),
+  ];
+  for (const f of feet) {
+    drawIsoBox(ctx, ox, oy, f.x, f.y, f.w, f.h, 1, 3, '#3E2723', '#271714', '#1B0F0D');
   }
-  drawIsoBox(ctx, ox, oy, 0.14, 0.08, 1.06, 0.44, 3, 12, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
-  // Seat cushion split seam
-  const csA = isoPt(ox, oy, 0.67, 0.1, 12.2);
-  const csB = isoPt(ox, oy, 0.67, 0.5, 12.2);
+
+  const base = rotBox(0.24, 0.08, 1.5, 0.46, 2, 1, rot);
+  const back = rotBox(0.24, 0.08, 1.5, 0.16, 2, 1, rot);
+  const armL = rotBox(0.18, 0.08, 0.12, 0.46, 2, 1, rot);
+  const armR = rotBox(1.68, 0.08, 0.12, 0.46, 2, 1, rot);
+  const pillow = rotBox(0.36, 0.24, 0.26, 0.16, 2, 1, rot);
+
+  const depthOf = (b: { x: number; y: number; w: number; h: number }) =>
+    b.x + b.w * 0.5 + (b.y + b.h * 0.5);
+
+  // Seat base & cushion split seam
+  drawIsoBox(ctx, ox, oy, base.x, base.y, base.w, base.h, 3, 12, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
+  const csA0 = rotPt(0.99, 0.1, 2, 1, rot);
+  const csB0 = rotPt(0.99, 0.52, 2, 1, rot);
+  const csA = isoPt(ox, oy, csA0.x, csA0.y, 12.2);
+  const csB = isoPt(ox, oy, csB0.x, csB0.y, 12.2);
   ctx.strokeStyle = hexToRgba(SHADES.sofaBrownDark, 0.85);
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(csA.x, csA.y);
   ctx.lineTo(csB.x, csB.y);
   ctx.stroke();
-  // Sofa backrest & rolled armrests
-  drawIsoBox(ctx, ox, oy, 0.14, 0.08, 1.06, 0.16, 12, 25, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
-  drawIsoBox(ctx, ox, oy, 0.08, 0.08, 0.11, 0.44, 12, 19, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
-  drawIsoBox(ctx, ox, oy, 1.15, 0.08, 0.11, 0.44, 12, 19, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
-  // Accent teal throw pillow tucked on left cushion
-  drawIsoBox(ctx, ox, oy, 0.24, 0.22, 0.22, 0.14, 12, 18, '#22D3EE', '#0891B2', '#155E75');
+
+  // Draw backrest, arms & throw pillow sorted back-to-front so rear views look solid!
+  const parts: Array<{ depth: number; draw: () => void }> = [
+    {
+      depth: depthOf(back),
+      draw: () => {
+        drawIsoBox(ctx, ox, oy, back.x, back.y, back.w, back.h, 12, 25, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark);
+        if (isRear) {
+          // Subtle tufted leather stitch buttons on the rear panel
+          const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
+          const plane = mainFace === 'sw' ? back.y + back.h + 0.005 : back.x + back.w + 0.005;
+          const start = mainFace === 'sw' ? back.x : back.y;
+          for (const offset of [0.35, 0.75, 1.15]) {
+            const btn = facePt(ox, oy, mainFace, plane, start + offset, 19);
+            ctx.fillStyle = SHADES.sofaBrownDark;
+            ctx.fillRect(btn.x - 1, btn.y - 1, 2, 2);
+          }
+        }
+      },
+    },
+    {
+      depth: depthOf(armL),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, armL.x, armL.y, armL.w, armL.h, 12, 19, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark),
+    },
+    {
+      depth: depthOf(armR),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, armR.x, armR.y, armR.w, armR.h, 12, 19, SHADES.sofaBrownLight, SHADES.sofaBrown, SHADES.sofaBrownDark),
+    },
+    {
+      depth: depthOf(pillow),
+      draw: () =>
+        drawIsoBox(ctx, ox, oy, pillow.x, pillow.y, pillow.w, pillow.h, 12, 18, '#22D3EE', '#0891B2', '#155E75'),
+    },
+  ].sort((a, b) => a.depth - b.depth);
+  for (const part of parts) part.draw();
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
@@ -2103,75 +2270,132 @@ function drawWallPosterProp(): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
-function drawCardboardBoxesProp(): CachedSprite {
-  const cw = 82;
-  const ch = 78;
-  const ox = 41;
-  const oy = 48;
+function drawCardboardBoxes(rotation: GridRotation = 0): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isSE = rot === 90 || rot === 270;
+  const cw = TILE_W + 18;
+  const ch = TILE_H + 34 + 26;
+  const ox = Math.round(cw / 2);
+  const oy = ch - TILE_H - 10;
   const { canvas, ctx } = createOffscreen(cw, ch);
 
-  // Small wooden shipping slat base
-  drawIsoBox(ctx, ox, oy, 0.08, 0.12, 0.84, 0.72, 0, 3, '#7C5A3A', '#5C3F26', '#3F2B19');
+  // Small wooden shipping slat base rotated inside 1x1 footprint
+  const pallet = rotBox(0.08, 0.12, 0.84, 0.72, 1, 1, rot);
+  drawIsoBox(ctx, ox, oy, pallet.x, pallet.y, pallet.w, pallet.h, 0, 3, '#7C5A3A', '#5C3F26', '#3F2B19');
 
-  // Large bottom cardboard box with packing tape stripe
+  const bigBox = rotBox(0.1, 0.14, 0.48, 0.46, 1, 1, rot);
+  const gpuCrate = rotBox(0.56, 0.26, 0.36, 0.38, 1, 1, rot);
+  const topParcel = rotBox(0.18, 0.2, 0.34, 0.32, 1, 1, rot);
+  const depthOf = (b: { x: number; y: number; w: number; h: number }) =>
+    b.x + b.w * 0.5 + (b.y + b.h * 0.5);
+
+  const lowerBoxes: Array<{ depth: number; draw: () => void }> = [
+    {
+      depth: depthOf(bigBox),
+      draw: () => {
+        drawIsoBox(
+          ctx,
+          ox,
+          oy,
+          bigBox.x,
+          bigBox.y,
+          bigBox.w,
+          bigBox.h,
+          3,
+          19,
+          SHADES.cardboardLight,
+          SHADES.cardboard,
+          SHADES.cardboardDark,
+        );
+        const tA = rotPt(0.34, 0.14, 1, 1, rot);
+        const tB = rotPt(0.34, 0.6, 1, 1, rot);
+        const tapeA = isoPt(ox, oy, tA.x, tA.y, 19.2);
+        const tapeB = isoPt(ox, oy, tB.x, tB.y, 19.2);
+        ctx.strokeStyle = '#E5D3B3';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(tapeA.x, tapeA.y);
+        ctx.lineTo(tapeB.x, tapeB.y);
+        ctx.stroke();
+
+        // White shipping label on camera-facing side of big box
+        const lblFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+        const lblPlane = lblFace === 'sw' ? bigBox.y + bigBox.h + 0.005 : bigBox.x + bigBox.w + 0.005;
+        const lblU = lblFace === 'sw' ? bigBox.x + bigBox.w * 0.45 : bigBox.y + bigBox.h * 0.45;
+        const lbl = facePt(ox, oy, lblFace, lblPlane, lblU, 13);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(lbl.x - 2, lbl.y - 2, 5, 4);
+      },
+    },
+    {
+      depth: depthOf(gpuCrate),
+      draw: () => {
+        drawIsoBox(
+          ctx,
+          ox,
+          oy,
+          gpuCrate.x,
+          gpuCrate.y,
+          gpuCrate.w,
+          gpuCrate.h,
+          3,
+          16,
+          '#1F2937',
+          '#111827',
+          '#090D16',
+        );
+        const gFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+        const gPlane = gFace === 'sw' ? gpuCrate.y + gpuCrate.h + 0.004 : gpuCrate.x + gpuCrate.w + 0.004;
+        const gU0 = (gFace === 'sw' ? gpuCrate.x : gpuCrate.y) + 0.04;
+        const gU1 = gU0 + (gFace === 'sw' ? gpuCrate.w : gpuCrate.h) - 0.08;
+        drawFaceLine(ctx, ox, oy, gFace, gPlane, gU0, 11, gU1, 11, PALETTE.money, 2);
+      },
+    },
+  ].sort((a, b) => a.depth - b.depth);
+
+  for (const b of lowerBoxes) b.draw();
+
+  // Stacked smaller parcel resting on top of the big box
   drawIsoBox(
     ctx,
     ox,
     oy,
-    0.1,
-    0.14,
-    0.48,
-    0.46,
-    3,
-    19,
-    SHADES.cardboardLight,
-    SHADES.cardboard,
-    SHADES.cardboardDark,
-  );
-  const tapeA = isoPt(ox, oy, 0.34, 0.14, 19.2);
-  const tapeB = isoPt(ox, oy, 0.34, 0.6, 19.2);
-  ctx.strokeStyle = '#E5D3B3';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(tapeA.x, tapeA.y);
-  ctx.lineTo(tapeB.x, tapeB.y);
-  ctx.stroke();
-  // Shipping label
-  const lbl = isoPt(ox, oy, 0.24, 0.605, 13);
-  ctx.fillStyle = '#F8FAFC';
-  ctx.fillRect(lbl.x, lbl.y, 5, 4);
-
-  // Second box beside it (GPU retail crate with green accent)
-  drawIsoBox(ctx, ox, oy, 0.56, 0.26, 0.36, 0.38, 3, 16, '#1F2937', '#111827', '#090D16');
-  const gA = isoPt(ox, oy, 0.58, 0.642, 11);
-  const gB = isoPt(ox, oy, 0.9, 0.642, 11);
-  ctx.strokeStyle = PALETTE.money;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(gA.x, gA.y);
-  ctx.lineTo(gB.x, gB.y);
-  ctx.stroke();
-
-  // Stacked smaller parcel on top
-  drawIsoBox(
-    ctx,
-    ox,
-    oy,
-    0.18,
-    0.2,
-    0.34,
-    0.32,
+    topParcel.x,
+    topParcel.y,
+    topParcel.w,
+    topParcel.h,
     19,
     31,
     SHADES.cardboardLight,
     SHADES.cardboard,
     SHADES.cardboardDark,
   );
-  const lbl2 = isoPt(ox, oy, 0.28, 0.525, 25);
+  const l2Face: 'sw' | 'se' = isSE ? 'se' : 'sw';
+  const l2Plane = l2Face === 'sw' ? topParcel.y + topParcel.h + 0.005 : topParcel.x + topParcel.w + 0.005;
+  const l2U = (l2Face === 'sw' ? topParcel.x : topParcel.y) + (l2Face === 'sw' ? topParcel.w : topParcel.h) * 0.48;
+  const lbl2 = facePt(ox, oy, l2Face, l2Plane, l2U, 25);
   ctx.fillStyle = '#FEF3C7';
-  ctx.fillRect(lbl2.x, lbl2.y, 4, 3);
+  ctx.fillRect(lbl2.x - 2, lbl2.y - 1, 4, 3);
 
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
+}
+
+/**
+ * Pure cache key builder using all 4 exact cardinal rotations (`r0`, `r90`, `r180`, `r270`).
+ */
+export function getObjectSpriteCacheKey(
+  objectType: GridObjectType,
+  rotation: GridRotation,
+  widthTiles?: number,
+  heightTiles?: number,
+  corporate = false,
+): string {
+  const rot = normalizeRotation(rotation);
+  const sizeKey =
+    objectType === 'office_glass'
+      ? `:${widthTiles ?? 3}x${heightTiles ?? 2}${corporate ? ':corp' : ''}`
+      : '';
+  return `${objectType}:r${rot}${sizeKey}`;
 }
 
 export class SpriteCache {
@@ -2196,66 +2420,75 @@ export class SpriteCache {
     corporate = false,
   ): CachedSprite | null {
     if (typeof document === 'undefined') return null;
-    const rotated = rotation === 90 || rotation === 270;
-    const sizeKey =
-      objectType === 'office_glass'
-        ? `:${widthTiles ?? 3}x${heightTiles ?? 2}${corporate ? ':corp' : ''}`
-        : '';
-    const cacheKey = `${objectType}:${rotated ? 'rot' : 'std'}${sizeKey}`;
+    const rot = normalizeRotation(rotation);
+    const cacheKey = getObjectSpriteCacheKey(objectType, rot, widthTiles, heightTiles, corporate);
     const hit = this.objectCache.get(cacheKey);
     if (hit) return hit;
 
     let sprite: CachedSprite;
     switch (objectType) {
+      case 'floor_stand':
+        sprite = drawFloorStand(rot);
+        break;
       case 'workbench_rack':
-        sprite = drawWorkbenchRack(rotated);
+        sprite = drawWorkbenchRack(rot);
         break;
       case 'rack_12u':
-        sprite = drawServerRack(44, PALETTE.compute, false);
+        sprite = drawServerRack(44, PALETTE.compute, false, rot);
         break;
       case 'rack_24u':
-        sprite = drawServerRack(68, PALETTE.ai, true);
+        sprite = drawServerRack(68, PALETTE.ai, true, rot);
         break;
       case 'rack_42u':
-        sprite = drawRack42u();
+        sprite = drawRack42u(rot);
         break;
       case 'ups_basic':
-        sprite = drawUpsBasic();
+        sprite = drawUpsBasic(rot);
         break;
       case 'ups_industrial':
-        sprite = drawUpsIndustrial(rotated);
+        sprite = drawUpsIndustrial(rot);
         break;
       case 'liquid_cooling_unit':
-        sprite = drawLiquidCoolingUnit(rotated);
+        sprite = drawLiquidCoolingUnit(rot);
         break;
       case 'wall_extractor':
-        sprite = drawWallExtractor();
+        sprite = drawWallExtractor(rot);
         break;
       case 'split_ac':
-        sprite = drawSplitAc();
+        sprite = drawSplitAc(rot);
         break;
       case 'chiller_compact':
-        sprite = drawChillerCompact(rotated);
+        sprite = drawChillerCompact(rot);
         break;
       case 'founder_desk':
-        sprite = drawFounderDesk(rotated);
+        sprite = drawFounderDesk(rot);
+        break;
+      case 'sofa_rug':
+        sprite = drawSofaRug(rot);
+        break;
+      case 'cardboard_boxes':
+        sprite = drawCardboardBoxes(rot);
         break;
       case 'electrical_panel':
-        sprite = drawElectricalPanel();
+        sprite = drawElectricalPanel(rot);
         break;
       case 'garage_door':
         sprite = drawGarageDoor();
         break;
       case 'office_glass':
-        sprite = drawOfficeGlass(widthTiles ?? 3, heightTiles ?? 2, corporate);
+        sprite = drawOfficeGlass(widthTiles ?? 3, heightTiles ?? 2, corporate, rot);
         break;
       default:
-        sprite = drawServerRack(44, PALETTE.muted, false);
+        sprite = drawServerRack(44, PALETTE.muted, false, rot);
         break;
     }
 
     this.objectCache.set(cacheKey, sprite);
     return sprite;
+  }
+
+  getObjectCacheSize(): number {
+    return this.objectCache.size;
   }
 
   getPropSprite(key: PropSpriteKey): CachedSprite | null {
@@ -2268,7 +2501,7 @@ export class SpriteCache {
         sprite = drawShelfBoxesProp();
         break;
       case 'sofa_rug':
-        sprite = drawSofaRugProp();
+        sprite = drawSofaRug(0);
         break;
       case 'wall_whiteboard':
         sprite = drawWallWhiteboardProp();
@@ -2277,7 +2510,7 @@ export class SpriteCache {
         sprite = drawWallPosterProp();
         break;
       case 'cardboard_boxes':
-        sprite = drawCardboardBoxesProp();
+        sprite = drawCardboardBoxes(0);
         break;
     }
     this.propCache.set(key, sprite);

@@ -2,6 +2,7 @@ import type {
   ComponentSlot,
   FacilityId,
   GameState,
+  GridObjectType,
   GridRotation,
   PlaceableObjectType,
   ServerBuildSpec,
@@ -63,11 +64,15 @@ export type { CameraState, TileCoord, ScreenPoint, TileDiamond };
 export type RenderOverlayMode = 'none' | 'build' | 'thermal';
 
 export interface BuildPreviewState {
-  objectType: PlaceableObjectType;
+  objectType: GridObjectType;
   gridX: number;
   gridY: number;
   rotation: GridRotation;
   valid: boolean;
+  mode?: 'place' | 'move';
+  width?: number;
+  height?: number;
+  corporate?: boolean;
 }
 
 export interface RenderFrameOptions {
@@ -78,6 +83,7 @@ export interface RenderFrameOptions {
   selectedItemId: string | null;
   buildPreview: BuildPreviewState | null;
   timeMs: number;
+  movingItemId?: string | null;
 }
 
 export interface IsoHitTestResult {
@@ -115,6 +121,8 @@ export interface IsoViewportProps {
   overlayMode: RenderOverlayMode;
   showPowerOverlay?: boolean;
   selectedItemId: string | null;
+  selectedGridItemId?: string | null;
+  movingItemId?: string | null;
   buildObjectType: PlaceableObjectType | null;
   buildRotation: GridRotation;
   demolishMode: boolean;
@@ -122,6 +130,14 @@ export interface IsoViewportProps {
     state: GameState,
     facilityId: FacilityId,
     objectType: PlaceableObjectType,
+    gridX: number,
+    gridY: number,
+    rotation?: GridRotation,
+  ) => { ok: boolean; reasonCode?: string };
+  canMoveObject?: (
+    state: GameState,
+    facilityId: FacilityId,
+    itemId: string,
     gridX: number,
     gridY: number,
     rotation?: GridRotation,
@@ -152,6 +168,7 @@ export {
   SpriteCache,
   sharedSpriteCache,
   getPlaceableSpriteDimensions,
+  getObjectSpriteCacheKey,
   type CachedSprite,
   type FloorTileKey,
   type PropSpriteKey,

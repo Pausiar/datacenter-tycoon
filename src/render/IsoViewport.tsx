@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react';
 import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
-import type { GameState, GridRotation, PlaceableObjectType } from '@/sim/types';
+import type { GameState, GridItem, GridObjectType, GridRotation, PlaceableObjectType } from '@/sim/types';
 import { CanvasRenderer } from './CanvasRenderer';
 import {
   centerCameraOnFacility,
@@ -77,14 +77,83 @@ function checkPlacementValidLocal(
   return true;
 }
 
+function orientWallRotation(
+  objectType: GridObjectType,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation,
+): GridRotation {
+  const isMirrored = rotation === 180 || rotation === 270;
+  if (objectType === 'wall_extractor' || objectType === 'split_ac') {
+    if (gridX === 0 && gridY > 0) return isMirrored ? 270 : 90;
+    if (gridY === 0 && gridX > 0) return isMirrored ? 180 : 0;
+  } else if (objectType === 'electrical_panel') {
+    if (gridY === 0 && gridX > 0) return isMirrored ? 270 : 90;
+    if (gridX === 0 && gridY > 0) return isMirrored ? 180 : 0;
+  }
+  return rotation;
+}
+
+function checkMoveValidLocal(
+  state: GameState,
+  item: GridItem,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation,
+): boolean {
+  if (item.fixed) return false;
+  const facilityId = state.activeFacilityId;
+  const def = getFacilityDefById(facilityId);
+  const fp = getRotatedFootprint(item.width, item.height, rotation);
+  if (
+    gridX < 0 ||
+    gridY < 0 ||
+    gridX + fp.w > def.gridWidth ||
+    gridY + fp.h > def.gridHeight
+  ) {
+    return false;
+  }
+  if (item.wallMounted && gridX !== 0 && gridY !== 0) {
+    return false;
+  }
+
+  const facility = state.facilities[facilityId];
+  const blocked = new Set(def.blockedTiles.map((b) => `${b.x},${b.y}`));
+  const occupied = new Set<string>();
+  for (const other of facility.gridItems) {
+    if (other.id === item.id) continue;
+    if (item.wallMounted && !other.wallMounted) continue;
+    if (!item.wallMounted && other.wallMounted) continue;
+    const otherFp = getRotatedFootprint(other.width, other.height, other.rotation);
+    for (let dx = 0; dx < otherFp.w; dx++) {
+      for (let dy = 0; dy < otherFp.h; dy++) {
+        occupied.add(`${other.gridX + dx},${other.gridY + dy}`);
+      }
+    }
+  }
+
+  for (let dx = 0; dx < fp.w; dx++) {
+    for (let dy = 0; dy < fp.h; dy++) {
+      const key = `${gridX + dx},${gridY + dy}`;
+      if (!item.wallMounted && blocked.has(key)) return false;
+      if (occupied.has(key)) return false;
+    }
+  }
+
+  return true;
+}
+
 export function IsoViewport({
   state,
   overlayMode,
   selectedItemId,
+  selectedGridItemId,
+  movingItemId = null,
   buildObjectType,
   buildRotation,
   demolishMode,
   canPlaceObject,
+  canMoveObject,
   onTileClick,
   onItemSelect,
   onHoverTileChange,
@@ -94,6 +163,7 @@ export function IsoViewport({
   onCameraChange,
   className = '',
 }: ExtendedIsoViewportProps) {
+  const effectiveSelectedId = selectedGridItemId ?? selectedItemId;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<CanvasRenderer | null>(null);
@@ -127,12 +197,14 @@ export function IsoViewport({
   const latestRef = useRef({
     state,
     overlayMode,
-    selectedItemId,
+    selectedItemId: effectiveSelectedId,
+    movingItemId,
     buildObjectType,
     buildRotation,
     demolishMode,
     showPowerOverlay,
     canPlaceObject,
+    canMoveObject,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -143,12 +215,14 @@ export function IsoViewport({
   latestRef.current = {
     state,
     overlayMode,
-    selectedItemId,
+    selectedItemId: effectiveSelectedId,
+    movingItemId,
     buildObjectType,
     buildRotation,
     demolishMode,
     showPowerOverlay,
     canPlaceObject,
+    canMoveObject,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -219,8 +293,44 @@ export function IsoViewport({
       const latest = latestRef.current;
       const hovered = hoveredTileRef.current;
       let buildPreview: BuildPreviewState | null = null;
-      if (latest.buildObjectType && hovered && !latest.demolishMode) {
+      const facility = latest.state.facilities[latest.state.activeFacilityId];
+      const movingItem = latest.movingItemId
+        ? facility.gridItems.find((i) => i.id === latest.movingItemId) ?? null
+        : null;
+
+      if (movingItem && hovered && !latest.demolishMode) {
+        const previewRot = orientWallRotation(
+          movingItem.objectType,
+          hovered.x,
+          hovered.y,
+          latest.buildRotation,
+        );
+        const canMove = latest.canMoveObject
+          ? latest.canMoveObject(
+              latest.state,
+              latest.state.activeFacilityId,
+              movingItem.id,
+              hovered.x,
+              hovered.y,
+              previewRot,
+            ).ok
+          : checkMoveValidLocal(latest.state, movingItem, hovered.x, hovered.y, previewRot);
+        buildPreview = {
+          objectType: movingItem.objectType,
+          gridX: hovered.x,
+          gridY: hovered.y,
+          rotation: previewRot,
+          valid: canMove,
+          mode: 'move',
+          width: movingItem.width,
+          height: movingItem.height,
+          corporate: getFacilityDefById(latest.state.activeFacilityId).theme === 'corporate',
+        };
+      } else if (latest.buildObjectType && hovered && !latest.demolishMode) {
         const objDef = getPlaceableById(latest.buildObjectType);
+        const previewRot = objDef?.wallMounted
+          ? orientWallRotation(latest.buildObjectType, hovered.x, hovered.y, latest.buildRotation)
+          : latest.buildRotation;
         const affordable =
           objDef !== undefined && latest.state.economy.balanceEur >= objDef.priceEur;
         const canPlace = latest.canPlaceObject
@@ -231,21 +341,22 @@ export function IsoViewport({
               latest.buildObjectType,
               hovered.x,
               hovered.y,
-              latest.buildRotation,
+              previewRot,
             ).ok
           : checkPlacementValidLocal(
               latest.state,
               latest.buildObjectType,
               hovered.x,
               hovered.y,
-              latest.buildRotation,
+              previewRot,
             );
         buildPreview = {
           objectType: latest.buildObjectType,
           gridX: hovered.x,
           gridY: hovered.y,
-          rotation: latest.buildRotation,
+          rotation: previewRot,
           valid: canPlace,
+          mode: 'place',
         };
       }
 
@@ -258,6 +369,7 @@ export function IsoViewport({
         buildPreview,
         timeMs,
         showPowerOverlay: latest.showPowerOverlay,
+        movingItemId: movingItem?.id ?? null,
       });
 
       rafId = window.requestAnimationFrame(loop);
@@ -350,7 +462,7 @@ export function IsoViewport({
     const latest = latestRef.current;
     const hit = rendererRef.current.hitTest(pt.x, pt.y, latest.state, cameraRef.current);
 
-    if (latest.buildObjectType && !latest.demolishMode) {
+    if ((latest.movingItemId || latest.buildObjectType) && !latest.demolishMode) {
       if (hit.tile) {
         latest.onTileClick?.(hit.tile);
       }
@@ -423,9 +535,11 @@ export function IsoViewport({
     ? 'cursor-grabbing'
     : demolishMode
       ? 'cursor-crosshair'
-      : buildObjectType
-        ? 'cursor-cell'
-        : 'cursor-grab';
+      : movingItemId
+        ? 'cursor-move'
+        : buildObjectType
+          ? 'cursor-cell'
+          : 'cursor-grab';
 
   return (
     <div

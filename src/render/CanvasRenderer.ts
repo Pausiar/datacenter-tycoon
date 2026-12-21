@@ -190,6 +190,7 @@ export class CanvasRenderer implements IsoRenderer {
       buildPreview,
       timeMs,
       showPowerOverlay,
+      movingItemId = null,
     } = options;
 
     const facility = state.facilities[state.activeFacilityId];
@@ -258,22 +259,6 @@ export class CanvasRenderer implements IsoRenderer {
       serversByRack.set(s.rackId, list);
     }
 
-    const occupiedFloorTiles = new Set<string>();
-    for (const item of facility.gridItems) {
-      if (item.wallMounted) continue;
-      const itemFp = getRotatedFootprint(item.width, item.height, item.rotation);
-      for (let dx = 0; dx < itemFp.w; dx++) {
-        for (let dy = 0; dy < itemFp.h; dy++) {
-          occupiedFloorTiles.add(`${item.gridX + dx},${item.gridY + dy}`);
-        }
-      }
-    }
-
-    // Cozy garage storytelling corner props (hidden when buildMode or player occupies those tiles)
-    if (isGarage && !buildMode) {
-      this.renderGarageCornerProps(ctx, occupiedFloorTiles, camera);
-    }
-
     const hasAnyFacilityAlert =
       facility.telemetry.temperatureC > 28 ||
       facility.telemetry.powerOverloaded ||
@@ -306,11 +291,27 @@ export class CanvasRenderer implements IsoRenderer {
 
       const item = sortedItems[idx];
 
+      const isMoving = movingItemId === item.id;
       const isSelected = selectedItemId === item.id;
       const fp = getRotatedFootprint(item.width, item.height, item.rotation);
 
-      // Selected item glow underneath
-      if (isSelected) {
+      // Selected / moving item glow underneath
+      if (isMoving) {
+        ctx.save();
+        ctx.setLineDash([5 * camera.zoom, 4 * camera.zoom]);
+        drawFootprintDiamond(
+          ctx,
+          item.gridX,
+          item.gridY,
+          fp.w,
+          fp.h,
+          camera,
+          hexToRgba(PALETTE.energy, 0.14),
+          PALETTE.energy,
+          Math.max(2, 2.2 * camera.zoom),
+        );
+        ctx.restore();
+      } else if (isSelected) {
         drawFootprintDiamond(
           ctx,
           item.gridX,
@@ -333,7 +334,7 @@ export class CanvasRenderer implements IsoRenderer {
           fp.w - 0.08,
           fp.h - 0.08,
           camera,
-          hexToRgba('#000000', 0.28),
+          hexToRgba('#000000', isMoving ? 0.1 : 0.28),
         );
       }
 
@@ -350,7 +351,14 @@ export class CanvasRenderer implements IsoRenderer {
         const dy = snapPixel(anchor.y - sprite.anchorY * camera.zoom);
         const dw = snapPixel(sprite.width * camera.zoom);
         const dh = snapPixel(sprite.height * camera.zoom);
-        ctx.drawImage(sprite.canvas, dx, dy, dw, dh);
+        if (isMoving) {
+          ctx.save();
+          ctx.globalAlpha = 0.3;
+          ctx.drawImage(sprite.canvas, dx, dy, dw, dh);
+          ctx.restore();
+        } else {
+          ctx.drawImage(sprite.canvas, dx, dy, dw, dh);
+        }
       }
 
       // Dynamic mounted servers & LEDs for racks/workbenches
@@ -411,7 +419,9 @@ export class CanvasRenderer implements IsoRenderer {
               ? 70
               : item.objectType === 'rack_12u'
                 ? 48
-                : 42;
+                : item.objectType === 'floor_stand'
+                  ? 28
+                  : 42;
         if (hasFault) {
           renderThermalParticles(ctx, anchor.x, anchor.y, camera.zoom, timeMs, heightOffset, 'fault', idx);
           const badgePt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
@@ -579,6 +589,12 @@ export class CanvasRenderer implements IsoRenderer {
         return 40;
       case 'ups_basic':
         return 38;
+      case 'cardboard_boxes':
+        return 32;
+      case 'sofa_rug':
+        return 28;
+      case 'floor_stand':
+        return 26;
       case 'garage_door':
       default:
         return 24;
@@ -625,48 +641,6 @@ export class CanvasRenderer implements IsoRenderer {
     for (let y = 16; y < this.height; y += step) {
       for (let x = 16; x < this.width; x += step) {
         ctx.fillRect(x, y, 2, 2);
-      }
-    }
-  }
-
-  private renderGarageCornerProps(
-    ctx: CanvasRenderingContext2D,
-    occupiedFloorTiles: Set<string>,
-    camera: CameraState,
-  ): void {
-    // Cozy startup sofa & patterned rug tucked along right edge (6,4)-(7,4) only if clear
-    if (!occupiedFloorTiles.has('6,4') && !occupiedFloorTiles.has('7,4') && !occupiedFloorTiles.has('6,5')) {
-      const sofa = sharedSpriteCache.getPropSprite('sofa_rug');
-      if (sofa) {
-        const sAnchor = tileTopToScreen(6.15, 4.15, camera);
-        ctx.save();
-        ctx.globalAlpha = 0.94;
-        ctx.drawImage(
-          sofa.canvas,
-          snapPixel(sAnchor.x - sofa.anchorX * camera.zoom * 0.85),
-          snapPixel(sAnchor.y - sofa.anchorY * camera.zoom * 0.85),
-          snapPixel(sofa.width * camera.zoom * 0.85),
-          snapPixel(sofa.height * camera.zoom * 0.85),
-        );
-        ctx.restore();
-      }
-    }
-
-    // Stacked cardboard shipping boxes tucked along left corner (0,5) only if clear
-    if (!occupiedFloorTiles.has('0,5') && !occupiedFloorTiles.has('0,6')) {
-      const boxes = sharedSpriteCache.getPropSprite('cardboard_boxes');
-      if (boxes) {
-        const bAnchor = tileTopToScreen(0.08, 5.15, camera);
-        ctx.save();
-        ctx.globalAlpha = 0.95;
-        ctx.drawImage(
-          boxes.canvas,
-          snapPixel(bAnchor.x - boxes.anchorX * camera.zoom * 0.82),
-          snapPixel(bAnchor.y - boxes.anchorY * camera.zoom * 0.82),
-          snapPixel(boxes.width * camera.zoom * 0.82),
-          snapPixel(boxes.height * camera.zoom * 0.82),
-        );
-        ctx.restore();
       }
     }
   }
@@ -1265,15 +1239,18 @@ export class CanvasRenderer implements IsoRenderer {
         hexToRgba(SHADES.hazardYellow, 0.45),
         Math.max(1, 1.5 * camera.zoom),
       );
-      // Warm crimson patterned accent rug under founder coding desk (decorative floor decal)
+      // Warm crimson patterned accent rug under founder coding desk (rotates with desk footprint!)
       const desk = facility.gridItems.find((i) => i.objectType === 'founder_desk');
       if (desk) {
+        const deskFp = getRotatedFootprint(desk.width, desk.height, desk.rotation);
+        const rugPadX = deskFp.w === 1 ? 0.52 : -0.08;
+        const rugPadY = deskFp.h === 1 ? 0.52 : -0.08;
         drawFootprintDiamond(
           ctx,
           desk.gridX + 0.04,
           desk.gridY + 0.04,
-          desk.width - 0.08,
-          desk.height + 0.52,
+          deskFp.w + rugPadX,
+          deskFp.h + rugPadY,
           camera,
           hexToRgba(SHADES.rugCrimson, 0.62),
           hexToRgba(SHADES.rugGold, 0.72),
@@ -1283,8 +1260,8 @@ export class CanvasRenderer implements IsoRenderer {
           ctx,
           desk.gridX + 0.2,
           desk.gridY + 0.2,
-          desk.width - 0.4,
-          desk.height + 0.2,
+          deskFp.w + rugPadX - 0.32,
+          deskFp.h + rugPadY - 0.32,
           camera,
           hexToRgba(SHADES.garageRugAccent, 0.28),
           hexToRgba('#FDE68A', 0.35),
@@ -1429,6 +1406,7 @@ export class CanvasRenderer implements IsoRenderer {
       const fp = getRotatedFootprint(item.width, item.height, item.rotation);
       const center = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
       const isRack =
+        item.objectType === 'floor_stand' ||
         item.objectType === 'workbench_rack' ||
         item.objectType === 'rack_12u' ||
         item.objectType === 'rack_24u' ||
@@ -1484,6 +1462,7 @@ export class CanvasRenderer implements IsoRenderer {
 
     for (const item of facility.gridItems) {
       const isPowered =
+        item.objectType === 'floor_stand' ||
         item.objectType === 'workbench_rack' ||
         item.objectType === 'rack_12u' ||
         item.objectType === 'rack_24u' ||
@@ -1530,11 +1509,14 @@ export class CanvasRenderer implements IsoRenderer {
     camera: CameraState,
     timeMs: number,
   ): void {
-    const def = getPlaceableById(preview.objectType);
-    if (!def) return;
-    const fp = getRotatedFootprint(def.width, def.height, preview.rotation);
-    const pulse = 0.25 + 0.1 * Math.sin(timeMs * 0.008);
-    const color = preview.valid ? PALETTE.money : PALETTE.danger;
+    const def = getPlaceableById(preview.objectType as Parameters<typeof getPlaceableById>[0]);
+    const baseW = preview.width ?? def?.width;
+    const baseH = preview.height ?? def?.height;
+    if (baseW === undefined || baseH === undefined) return;
+    const fp = getRotatedFootprint(baseW, baseH, preview.rotation);
+    const pulse = 0.24 + 0.1 * Math.sin(timeMs * 0.008);
+    const validColor = preview.mode === 'move' ? PALETTE.energy : PALETTE.money;
+    const color = preview.valid ? validColor : PALETTE.danger;
 
     drawFootprintDiamond(
       ctx,
@@ -1548,11 +1530,17 @@ export class CanvasRenderer implements IsoRenderer {
       Math.max(2, 2.2 * camera.zoom),
     );
 
-    const sprite = sharedSpriteCache.getObjectSprite(preview.objectType, preview.rotation);
+    const sprite = sharedSpriteCache.getObjectSprite(
+      preview.objectType,
+      preview.rotation,
+      baseW,
+      baseH,
+      preview.corporate,
+    );
     if (sprite) {
       const anchor = tileTopToScreen(preview.gridX, preview.gridY, camera);
       ctx.save();
-      ctx.globalAlpha = preview.valid ? 0.72 : 0.45;
+      ctx.globalAlpha = preview.valid ? (preview.mode === 'move' ? 0.78 : 0.72) : 0.42;
       ctx.drawImage(
         sprite.canvas,
         snapPixel(anchor.x - sprite.anchorX * camera.zoom),

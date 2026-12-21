@@ -33,8 +33,48 @@ function getLedColor(workload: ServerWorkload, status: ServerHealthStatus): stri
   return PALETTE.money;
 }
 
+function normalizeRot(rotation: GridItem['rotation']): 0 | 90 | 180 | 270 {
+  if (rotation === 90 || rotation === 180 || rotation === 270) return rotation;
+  return 0;
+}
+
+function rotSubBox(
+  x0: number,
+  y0: number,
+  bw: number,
+  bh: number,
+  baseW: number,
+  baseH: number,
+  rotation: 0 | 90 | 180 | 270,
+): { x: number; y: number; w: number; h: number } {
+  switch (rotation) {
+    case 90:
+      return { x: y0, y: baseW - x0 - bw, w: bh, h: bw };
+    case 180:
+      return { x: baseW - x0 - bw, y: baseH - y0 - bh, w: bw, h: bh };
+    case 270:
+      return { x: baseH - y0 - bh, y: x0, w: bh, h: bw };
+    default:
+      return { x: x0, y: y0, w: bw, h: bh };
+  }
+}
+
+function projectFaceLocal(
+  originX: number,
+  originY: number,
+  face: 'sw' | 'se',
+  planeCoord: number,
+  u: number,
+  lz: number,
+  zoom: number,
+): { x: number; y: number } {
+  return face === 'sw'
+    ? projectLocal(originX, originY, u, planeCoord, lz, zoom)
+    : projectLocal(originX, originY, planeCoord, u, lz, zoom);
+}
+
 /**
- * Draws live mounted server chassis bays & blinking activity LEDs inside a rack or workbench.
+ * Draws live mounted server chassis bays & blinking activity LEDs inside a rack, floor stand, or workbench.
  */
 export function renderRackServersAndLeds(
   ctx: CanvasRenderingContext2D,
@@ -50,32 +90,40 @@ export function renderRackServersAndLeds(
   let hasFault = false;
   if (!rack || servers.length === 0) return { hasHotWarning, hasFault };
 
-  const rotated = item.rotation === 90 || item.rotation === 270;
+  const rot = normalizeRot(item.rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
 
-  if (item.objectType === 'workbench_rack') {
-    // Draw up to 2 servers sitting side-by-side on top of the workbench
+  if (item.objectType === 'workbench_rack' || item.objectType === 'floor_stand') {
+    const isFloorStand = item.objectType === 'floor_stand';
+    const baseW = isFloorStand ? 1 : 2;
+    const baseH = 1;
+    const z0 = isFloorStand ? 5.2 : 32;
+
     const slots = servers.slice(0, 2);
-    for (let i = 0; i < slots.length; i++) {
-      const server = slots[i];
+    const positioned = slots.map((server, i) => {
+      const box = isFloorStand
+        ? rotSubBox(0.14 + i * 0.41, 0.27, 0.31, 0.52, baseW, baseH, rot)
+        : rotSubBox(0.26 + i * 0.78, 0.24, 0.62, 0.52, baseW, baseH, rot);
+      return { server, i, box, depth: box.x + box.w * 0.5 + box.y + box.h * 0.5 };
+    });
+    positioned.sort((a, b) => a.depth - b.depth);
+
+    for (const { server, i, box } of positioned) {
       if (server.status === 'throttled') hasHotWarning = true;
       if (server.status === 'faulted') hasFault = true;
 
-      const sx = rotated ? 0.22 : 0.26 + i * 0.78;
-      const sy = rotated ? 0.26 + i * 0.78 : 0.24;
-      const sw = rotated ? 0.54 : 0.62;
-      const sh = rotated ? 0.62 : 0.52;
-      const z0 = 32;
-      const z1 = server.stats.rackUnits === 0 ? 52 : 44;
+      const z1 = z0 + (server.stats.rackUnits === 0 ? 19 : 11);
 
-      const t0 = projectLocal(originX, originY, sx, sy, z1, zoom);
-      const t1 = projectLocal(originX, originY, sx + sw, sy, z1, zoom);
-      const t2 = projectLocal(originX, originY, sx + sw, sy + sh, z1, zoom);
-      const t3 = projectLocal(originX, originY, sx, sy + sh, z1, zoom);
-      const b1 = projectLocal(originX, originY, sx + sw, sy, z0, zoom);
-      const b2 = projectLocal(originX, originY, sx + sw, sy + sh, z0, zoom);
-      const b3 = projectLocal(originX, originY, sx, sy + sh, z0, zoom);
+      const t0 = projectLocal(originX, originY, box.x, box.y, z1, zoom);
+      const t1 = projectLocal(originX, originY, box.x + box.w, box.y, z1, zoom);
+      const t2 = projectLocal(originX, originY, box.x + box.w, box.y + box.h, z1, zoom);
+      const t3 = projectLocal(originX, originY, box.x, box.y + box.h, z1, zoom);
+      const b1 = projectLocal(originX, originY, box.x + box.w, box.y, z0, zoom);
+      const b2 = projectLocal(originX, originY, box.x + box.w, box.y + box.h, z0, zoom);
+      const b3 = projectLocal(originX, originY, box.x, box.y + box.h, z0, zoom);
 
-      // Chassis box
       ctx.beginPath();
       ctx.moveTo(t3.x, t3.y);
       ctx.lineTo(t2.x, t2.y);
@@ -108,17 +156,25 @@ export function renderRackServersAndLeds(
       ctx.fill();
       ctx.stroke();
 
-      // Blinking LED bar on front-left bezel
+      // Blinking LED bar on front bezel (or dimmed rear exhaust status glow on 180/270)
       const ledColor = getLedColor(server.workload, server.status);
       const phase = timeMs * (server.status === 'faulted' ? 0.012 : 0.004) + i * 2.1;
-      const pulse = server.status === 'faulted' ? (Math.sin(phase) > 0 ? 1 : 0.15) : 0.55 + 0.45 * Math.sin(phase);
+      const basePulse =
+        server.status === 'faulted'
+          ? Math.sin(phase) > 0
+            ? 1
+            : 0.15
+          : 0.55 + 0.45 * Math.sin(phase);
+      const pulse = isRear ? basePulse * 0.45 : basePulse;
 
-      const ledPos = projectLocal(originX, originY, sx + sw * 0.35, sy + sh + 0.01, z0 + 6, zoom);
-      const sz = Math.max(2, Math.round(3 * zoom));
+      const plane = mainFace === 'sw' ? box.y + box.h + 0.01 : box.x + box.w + 0.01;
+      const uMid = mainFace === 'sw' ? box.x + box.w * 0.42 : box.y + box.h * 0.42;
+      const ledPos = projectFaceLocal(originX, originY, mainFace, plane, uMid, z0 + (isRear ? 4 : 6), zoom);
+      const sz = Math.max(2, Math.round((isFloorStand ? 2.5 : 3) * zoom));
       ctx.fillStyle = hexToRgba(ledColor, pulse);
-      ctx.fillRect(ledPos.x, ledPos.y, sz * 2, sz);
+      ctx.fillRect(ledPos.x, ledPos.y, isRear ? sz : sz * 2, sz);
 
-      if (pulse > 0.72) {
+      if (!isRear && pulse > 0.72) {
         ctx.fillStyle = hexToRgba(ledColor, 0.25);
         ctx.beginPath();
         ctx.arc(ledPos.x + sz, ledPos.y + sz * 0.5, sz * 2.4, 0, Math.PI * 2);
@@ -128,7 +184,7 @@ export function renderRackServersAndLeds(
     return { hasHotWarning, hasFault };
   }
 
-  // Standard 12U / 24U / 42U vertical rack blade slots
+  // Standard 12U / 24U / 42U vertical rack blade slots oriented to match item.rotation
   const is42u = item.objectType === 'rack_42u';
   const is24u = item.objectType === 'rack_24u';
   const bayTop = is42u ? 82 : is24u ? 62 : 38;
@@ -136,10 +192,10 @@ export function renderRackServersAndLeds(
   const maxSlots = is42u ? 12 : is24u ? 8 : 5;
   const visibleServers = servers.slice(0, maxSlots);
   const slotStep = (bayTop - bayBot) / maxSlots;
-  const frontY = is42u ? 0.926 : 0.905;
-  const ledY = is42u ? 0.929 : 0.908;
-  const minX = is42u ? 0.2 : 0.22;
-  const maxX = is42u ? 0.8 : 0.78;
+  const frontPlane = is42u ? 0.926 : 0.905;
+  const ledPlane = is42u ? 0.929 : 0.908;
+  const minU = is42u ? 0.2 : 0.22;
+  const maxU = is42u ? 0.8 : 0.78;
 
   for (let i = 0; i < visibleServers.length; i++) {
     const server = visibleServers[i];
@@ -149,43 +205,71 @@ export function renderRackServersAndLeds(
     const pad = is42u ? 0.55 : 0.8;
     const zBot = bayBot + i * slotStep + pad;
     const zTop = zBot + slotStep - pad * 2;
-
-    const p0 = projectLocal(originX, originY, minX, frontY, zTop, zoom);
-    const p1 = projectLocal(originX, originY, maxX, frontY, zTop, zoom);
-    const p2 = projectLocal(originX, originY, maxX, frontY, zBot, zoom);
-    const p3 = projectLocal(originX, originY, minX, frontY, zBot, zoom);
-
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.lineTo(p3.x, p3.y);
-    ctx.closePath();
-    ctx.fillStyle = server.status === 'faulted' ? '#4C1D24' : is42u ? '#172033' : '#1E293B';
-    ctx.fill();
-    ctx.strokeStyle = '#090D16';
-    ctx.lineWidth = Math.max(0.7, zoom * 0.55);
-    ctx.stroke();
-
-    // Multiple blinking LED pips across the blade bezel
     const ledColor = getLedColor(server.workload, server.status);
-    const pipCount = is42u ? 4 : 3;
-    for (let d = 0; d < pipCount; d++) {
-      const freq = server.status === 'faulted' ? 0.015 : server.workload === 'idle' ? 0.0025 : 0.006 + d * 0.002;
-      const blink = Math.sin(timeMs * freq + i * 1.7 + d * 2.3);
-      const alpha = server.status === 'faulted' ? (blink > 0 ? 1 : 0.1) : 0.4 + 0.6 * Math.max(0, blink);
-      const lx = is42u ? 0.25 + d * 0.14 : 0.28 + d * 0.18;
-      const lp = projectLocal(originX, originY, lx, ledY, (zTop + zBot) / 2, zoom);
-      const pip = Math.max(1.2, Math.round((is42u ? 1.8 : 2) * zoom));
-      ctx.fillStyle = hexToRgba(ledColor, alpha);
-      ctx.fillRect(lp.x, lp.y, pip, pip);
 
-      if (d === 0 && alpha > 0.7) {
-        ctx.fillStyle = hexToRgba(ledColor, 0.22);
-        ctx.beginPath();
-        ctx.arc(lp.x + pip * 0.5, lp.y + pip * 0.5, pip * 2.4, 0, Math.PI * 2);
-        ctx.fill();
+    if (!isRear) {
+      // Front face (0 = SW, 90 = SE): full server blade bezel & blinking LED pips
+      const p0 = projectFaceLocal(originX, originY, mainFace, frontPlane, minU, zTop, zoom);
+      const p1 = projectFaceLocal(originX, originY, mainFace, frontPlane, maxU, zTop, zoom);
+      const p2 = projectFaceLocal(originX, originY, mainFace, frontPlane, maxU, zBot, zoom);
+      const p3 = projectFaceLocal(originX, originY, mainFace, frontPlane, minU, zBot, zoom);
+
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineTo(p3.x, p3.y);
+      ctx.closePath();
+      ctx.fillStyle = server.status === 'faulted' ? '#4C1D24' : is42u ? '#172033' : '#1E293B';
+      ctx.fill();
+      ctx.strokeStyle = '#090D16';
+      ctx.lineWidth = Math.max(0.7, zoom * 0.55);
+      ctx.stroke();
+
+      const pipCount = is42u ? 4 : 3;
+      for (let d = 0; d < pipCount; d++) {
+        const freq = server.status === 'faulted' ? 0.015 : server.workload === 'idle' ? 0.0025 : 0.006 + d * 0.002;
+        const blink = Math.sin(timeMs * freq + i * 1.7 + d * 2.3);
+        const alpha = server.status === 'faulted' ? (blink > 0 ? 1 : 0.1) : 0.4 + 0.6 * Math.max(0, blink);
+        const lu = is42u ? 0.25 + d * 0.14 : 0.28 + d * 0.18;
+        const lp = projectFaceLocal(originX, originY, mainFace, ledPlane, lu, (zTop + zBot) / 2, zoom);
+        const pip = Math.max(1.2, Math.round((is42u ? 1.8 : 2) * zoom));
+        ctx.fillStyle = hexToRgba(ledColor, alpha);
+        ctx.fillRect(lp.x, lp.y, pip, pip);
+
+        if (d === 0 && alpha > 0.7) {
+          ctx.fillStyle = hexToRgba(ledColor, 0.22);
+          ctx.beginPath();
+          ctx.arc(lp.x + pip * 0.5, lp.y + pip * 0.5, pip * 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
+    } else {
+      // Rear face (180 = SW rear, 270 = SE rear): dimmed exhaust glow & tiny rear PSU/link LED
+      const exhaustColor =
+        server.status === 'faulted'
+          ? PALETTE.danger
+          : server.status === 'throttled'
+            ? PALETTE.energy
+            : '#FB923C';
+      const glowPulse = 0.16 + 0.1 * Math.sin(timeMs * 0.004 + i * 1.5);
+      const p0 = projectFaceLocal(originX, originY, mainFace, frontPlane, minU + 0.08, zTop, zoom);
+      const p1 = projectFaceLocal(originX, originY, mainFace, frontPlane, maxU - 0.08, zTop, zoom);
+      const p2 = projectFaceLocal(originX, originY, mainFace, frontPlane, maxU - 0.08, zBot, zoom);
+      const p3 = projectFaceLocal(originX, originY, mainFace, frontPlane, minU + 0.08, zBot, zoom);
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.lineTo(p3.x, p3.y);
+      ctx.closePath();
+      ctx.fillStyle = hexToRgba(exhaustColor, server.workload === 'idle' ? glowPulse * 0.45 : glowPulse);
+      ctx.fill();
+
+      const lp = projectFaceLocal(originX, originY, mainFace, ledPlane, 0.62, (zTop + zBot) / 2, zoom);
+      const pip = Math.max(1.2, Math.round(1.6 * zoom));
+      ctx.fillStyle = hexToRgba(ledColor, 0.45 + 0.25 * Math.sin(timeMs * 0.005 + i));
+      ctx.fillRect(lp.x, lp.y, pip, pip);
     }
   }
 
@@ -204,15 +288,20 @@ export function renderHvacAnimations(
   timeMs: number,
   dutyCycle: number,
 ): void {
+  const rot = normalizeRot(item.rotation);
+  const onLeftWall = rot === 90 || rot === 270;
+  const mirrored = rot === 180 || rot === 270;
+  const face: 'sw' | 'se' = onLeftWall ? 'se' : 'sw';
   const speed = 0.004 + dutyCycle * 0.01;
   const angle = timeMs * speed;
 
   if (item.objectType === 'wall_extractor') {
-    const center = projectLocal(originX, originY, 0.5, 0.39, 52, zoom);
-    const radius = 9 * zoom;
+    const centerU = mirrored ? 0.44 : 0.56;
+    const center = projectFaceLocal(originX, originY, face, 0.39, centerU, 52, zoom);
+    const radius = 8.5 * zoom;
     ctx.save();
     ctx.translate(center.x, center.y);
-    ctx.rotate(angle);
+    ctx.rotate(onLeftWall ? -angle : angle);
     ctx.strokeStyle = '#94A3B8';
     ctx.lineWidth = Math.max(1.5, 2.2 * zoom);
     for (let i = 0; i < 4; i++) {
@@ -231,16 +320,26 @@ export function renderHvacAnimations(
   }
 
   if (item.objectType === 'chiller_compact') {
-    const rotated = item.rotation === 90 || item.rotation === 270;
-    const fans = rotated
-      ? [
-          projectLocal(originX, originY, 0.5, 0.52, 46, zoom),
-          projectLocal(originX, originY, 0.5, 1.42, 46, zoom),
-        ]
-      : [
-          projectLocal(originX, originY, 0.52, 0.5, 46, zoom),
-          projectLocal(originX, originY, 1.42, 0.5, 46, zoom),
-        ];
+    const fans =
+      rot === 90
+        ? [
+            projectLocal(originX, originY, 0.5, 2 - 0.52, 46, zoom),
+            projectLocal(originX, originY, 0.5, 2 - 1.42, 46, zoom),
+          ]
+        : rot === 270
+          ? [
+              projectLocal(originX, originY, 0.5, 0.52, 46, zoom),
+              projectLocal(originX, originY, 0.5, 1.42, 46, zoom),
+            ]
+          : rot === 180
+            ? [
+                projectLocal(originX, originY, 2 - 0.52, 0.5, 46, zoom),
+                projectLocal(originX, originY, 2 - 1.42, 0.5, 46, zoom),
+              ]
+            : [
+                projectLocal(originX, originY, 0.52, 0.5, 46, zoom),
+                projectLocal(originX, originY, 1.42, 0.5, 46, zoom),
+              ];
 
     for (const fc of fans) {
       ctx.save();
@@ -262,11 +361,12 @@ export function renderHvacAnimations(
   }
 
   if (item.objectType === 'split_ac') {
-    // Subtle drifting cool cyan mist puffs blowing downward-left
-    const vent = projectLocal(originX, originY, 0.5, 0.39, 49, zoom);
+    // Cool cyan mist puffs blowing into the room away from the mounted wall
+    const vent = projectFaceLocal(originX, originY, face, 0.39, 0.5, 49, zoom);
+    const dirX = onLeftWall ? 1 : -1;
     for (let i = 0; i < 4; i++) {
-      const t = ((timeMs * 0.0007 + i * 0.25) % 1);
-      const px = vent.x + (i - 1.5) * 6 * zoom - t * 14 * zoom;
+      const t = (timeMs * 0.0007 + i * 0.25) % 1;
+      const px = vent.x + (i - 1.5) * 6 * zoom + dirX * t * 14 * zoom;
       const py = vent.y + t * 22 * zoom;
       const alpha = (1 - t) * (0.28 + dutyCycle * 0.28);
       ctx.fillStyle = hexToRgba(PALETTE.pipeCold, alpha);
@@ -377,40 +477,53 @@ export function renderPlaceableAnimations(
     facility.telemetry.upsBackupKw >= facility.telemetry.totalPowerKw &&
     facility.telemetry.upsBackupKw > 0;
 
+  const rot = normalizeRot(item.rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+
   if (item.objectType === 'ups_basic') {
     const activeColor = outage
       ? upsCoversLoad
         ? SHADES.upsCyan
         : PALETTE.energy
       : PALETTE.money;
-    const segments = 4;
-    for (let i = 0; i < segments; i++) {
-      const pulse = outage
-        ? 0.4 + 0.6 * Math.abs(Math.sin(timeMs * 0.008 - i * 0.7))
-        : 0.7 + 0.3 * Math.sin(timeMs * 0.002 + i * 0.6);
-      const pt = projectLocal(originX, originY, 0.33 + i * 0.095, 0.828, 27.5, zoom);
-      const w = Math.max(2, Math.round(2.5 * zoom));
-      const h = Math.max(2, Math.round(5 * zoom));
-      ctx.fillStyle = hexToRgba(i === 3 && !outage ? PALETTE.energy : activeColor, pulse);
-      ctx.fillRect(pt.x, pt.y - Math.round(h / 2), w, h);
+    if (!isRear) {
+      const segments = 4;
+      for (let i = 0; i < segments; i++) {
+        const pulse = outage
+          ? 0.4 + 0.6 * Math.abs(Math.sin(timeMs * 0.008 - i * 0.7))
+          : 0.7 + 0.3 * Math.sin(timeMs * 0.002 + i * 0.6);
+        const pt = projectFaceLocal(originX, originY, mainFace, 0.828, 0.33 + i * 0.095, 27.5, zoom);
+        const w = Math.max(2, Math.round(2.5 * zoom));
+        const h = Math.max(2, Math.round(5 * zoom));
+        ctx.fillStyle = hexToRgba(i === 3 && !outage ? PALETTE.energy : activeColor, pulse);
+        ctx.fillRect(pt.x, pt.y - Math.round(h / 2), w, h);
+      }
+    } else {
+      // Rear breaker/status indicator LED pip on rear panel
+      const pulse = 0.45 + 0.35 * Math.sin(timeMs * 0.004);
+      const pt = projectFaceLocal(originX, originY, mainFace, 0.828, 0.37, 26.5, zoom);
+      const sz = Math.max(2, Math.round(2.5 * zoom));
+      ctx.fillStyle = hexToRgba(outage ? PALETTE.danger : activeColor, pulse);
+      ctx.fillRect(pt.x, pt.y, sz, sz);
     }
     return;
   }
 
   if (item.objectType === 'ups_industrial') {
-    const rotated = item.rotation === 90 || item.rotation === 270;
     const activeColor = outage
       ? upsCoversLoad
         ? SHADES.upsCyan
         : PALETTE.danger
       : PALETTE.money;
-    if (!rotated) {
-      for (const gx of [0.3, 1.3]) {
+    if (!isRear) {
+      for (const gu of [0.3, 1.3]) {
         for (let i = 0; i < 4; i++) {
           const pulse = outage
             ? 0.35 + 0.65 * Math.abs(Math.sin(timeMs * 0.009 - i * 0.6))
-            : 0.65 + 0.35 * Math.sin(timeMs * 0.003 + i * 0.8 + gx);
-          const pt = projectLocal(originX, originY, gx + i * 0.11, 0.952, 38, zoom);
+            : 0.65 + 0.35 * Math.sin(timeMs * 0.003 + i * 0.8 + gu);
+          const pt = projectFaceLocal(originX, originY, mainFace, 0.952, gu + i * 0.11, 38, zoom);
           const w = Math.max(2, Math.round(3 * zoom));
           const h = Math.max(2, Math.round(5 * zoom));
           ctx.fillStyle = hexToRgba(i === 3 && !outage ? PALETTE.energy : activeColor, pulse);
@@ -418,40 +531,38 @@ export function renderPlaceableAnimations(
         }
       }
     } else {
-      for (let i = 0; i < 5; i++) {
-        const pulse = 0.6 + 0.4 * Math.sin(timeMs * 0.004 + i * 0.7);
-        const pt = projectLocal(originX, originY, 0.952, 0.56 + i * 0.2, 38, zoom);
-        const sz = Math.max(2, Math.round(3 * zoom));
-        ctx.fillStyle = hexToRgba(activeColor, pulse);
-        ctx.fillRect(pt.x, pt.y, sz, sz);
-      }
+      // Subtle dimmed rear exhaust/fault status pip
+      const pulse = 0.4 + 0.3 * Math.sin(timeMs * 0.004);
+      const pt = projectFaceLocal(originX, originY, mainFace, 0.952, 1.0, 46, zoom);
+      const sz = Math.max(2, Math.round(3 * zoom));
+      ctx.fillStyle = hexToRgba(outage ? PALETTE.danger : activeColor, pulse);
+      ctx.fillRect(pt.x, pt.y, sz, sz);
     }
     return;
   }
 
   if (item.objectType === 'liquid_cooling_unit') {
-    const rotated = item.rotation === 90 || item.rotation === 270;
     const duty = Math.max(0.25, facility.telemetry.hvacDutyCycle);
     const speed = 0.0012 + duty * 0.0016;
-    const tubeCount = rotated ? 4 : 3;
 
-    for (let i = 0; i < tubeCount; i++) {
-      const t = (timeMs * speed + i * 0.33) % 1;
-      const z = 17 + (i % 2 === 0 ? t * 30 : (1 - t) * 30);
-      const isWarm = i === tubeCount - 1;
-      const p = rotated
-        ? projectLocal(originX, originY, 0.955, 0.45 + i * 0.36, z, zoom)
-        : projectLocal(originX, originY, 0.3 + i * 0.28, 0.955, z, zoom);
-      const sz = Math.max(2, Math.round(3 * zoom));
-      ctx.fillStyle = hexToRgba(isWarm ? '#FED7AA' : '#ECFEFF', 0.85);
-      ctx.fillRect(p.x - Math.floor(sz / 2), p.y - Math.floor(sz / 2), sz, sz);
-    }
+    if (!isRear) {
+      for (let i = 0; i < 3; i++) {
+        const t = (timeMs * speed + i * 0.33) % 1;
+        const z = 17 + (i % 2 === 0 ? t * 30 : (1 - t) * 30);
+        const isWarm = i === 2;
+        const uRaw = 0.3 + i * 0.28;
+        const u = isSE ? 2 - uRaw : uRaw;
+        const p = projectFaceLocal(originX, originY, mainFace, 0.955, u, z, zoom);
+        const sz = Math.max(2, Math.round(3 * zoom));
+        ctx.fillStyle = hexToRgba(isWarm ? '#FED7AA' : '#ECFEFF', 0.85);
+        ctx.fillRect(p.x - Math.floor(sz / 2), p.y - Math.floor(sz / 2), sz, sz);
+      }
 
-    // Subtle jittering pressure gauge needles on unrotated front face
-    if (!rotated) {
+      // Jittering pressure gauge needles on front face (0° SW and 90° SE)
       const angle = -Math.PI * 0.7 + Math.sin(timeMs * 0.005) * 0.35 * duty;
-      for (const gx of [1.44, 1.72]) {
-        const c = projectLocal(originX, originY, gx, 0.975, 40, zoom);
+      for (const guRaw of [1.44, 1.72]) {
+        const gu = isSE ? 2 - guRaw : guRaw;
+        const c = projectFaceLocal(originX, originY, mainFace, 0.975, gu, 40, zoom);
         const r = Math.max(2.5, 3.6 * zoom);
         ctx.strokeStyle = PALETTE.danger;
         ctx.lineWidth = Math.max(1, 1.2 * zoom);
@@ -459,6 +570,19 @@ export function renderPlaceableAnimations(
         ctx.moveTo(c.x, c.y);
         ctx.lineTo(c.x + Math.cos(angle) * r, c.y + Math.sin(angle) * r);
         ctx.stroke();
+      }
+    } else {
+      // Rear manifold subtle thermal flow glow pips
+      for (const [vu, color] of [
+        [0.46, PALETTE.pipeCold],
+        [0.98, SHADES.upsCyan],
+        [1.5, PALETTE.pipeHot],
+      ] as const) {
+        const pulse = 0.35 + 0.35 * Math.sin(timeMs * 0.004 + vu * 2);
+        const p = projectFaceLocal(originX, originY, mainFace, 0.955, vu, 42, zoom);
+        const sz = Math.max(2, Math.round(2.5 * zoom));
+        ctx.fillStyle = hexToRgba(color, pulse);
+        ctx.fillRect(p.x - Math.floor(sz / 2), p.y - Math.floor(sz / 2), sz, sz);
       }
     }
   }
@@ -590,7 +714,8 @@ export function renderEventEffects(
           i.objectType === 'rack_42u' ||
           i.objectType === 'rack_24u' ||
           i.objectType === 'rack_12u' ||
-          i.objectType === 'workbench_rack',
+          i.objectType === 'workbench_rack' ||
+          i.objectType === 'floor_stand',
       );
     if (targetItem) {
       const wx = (targetItem.gridX + 0.5 - (targetItem.gridY + 0.5)) * HALF_TILE_W * camera.zoom + camera.offsetX;

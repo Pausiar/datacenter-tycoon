@@ -1033,6 +1033,7 @@ export function getFacilityCharacters(
   );
   const racks = facility.gridItems.filter(
     (i) =>
+      i.objectType === 'floor_stand' ||
       i.objectType === 'workbench_rack' ||
       i.objectType === 'rack_12u' ||
       i.objectType === 'rack_24u' ||
@@ -1183,7 +1184,7 @@ export function getFacilityCharacters(
         'founder',
         clampSpot(founderA),
         clampSpot(founderB),
-        isGarage ? 'working_desk' : 'idle',
+        isGarage && desk ? 'working_desk' : 'idle',
         'inspecting',
         hasAlert && assignedStaff.length === 0,
         timeMs,
