@@ -13,12 +13,14 @@ import {
   XCircle,
   BrainCircuit,
 } from 'lucide-react';
-import { RESEARCH_NODES, getResearchNodeById } from '@/data';
-import { formatCurrencyEUR, formatNumber, t } from '@/i18n';
+import { RESEARCH_NODES, getComponentById, getDatasetById, getResearchNodeById } from '@/data';
+import { formatCurrencyEUR, formatNumber, hasTranslationKey, t } from '@/i18n';
 import {
   RESEARCH_BRANCHES,
   type AISpecialty,
+  type GameLocale,
   type ResearchBranch,
+  type ResearchEffect,
   type ResearchNodeDef,
 } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
@@ -55,6 +57,62 @@ const BRANCH_META: Record<
     borderClass: 'border-dc-energy/40',
   },
 };
+
+const RESEARCH_TIERS = [1, 2, 3, 4, 5] as const;
+
+function formatEffectTag(effect: ResearchEffect, locale: GameLocale): string {
+  switch (effect.kind) {
+    case 'unlock_component': {
+      const key = `component.${effect.targetId}.name`;
+      if (hasTranslationKey(key)) return t(key, undefined, locale);
+      return getComponentById(effect.targetId ?? '')?.name ?? (effect.targetId ?? '');
+    }
+    case 'unlock_object':
+      return t(`object.${effect.targetId}.name`, undefined, locale);
+    case 'unlock_model_size':
+      return t(`ai.size.${effect.targetId}`, undefined, locale);
+    case 'unlock_dataset': {
+      const dataset = getDatasetById(effect.targetId ?? '');
+      return dataset ? t(dataset.nameKey, undefined, locale) : (effect.targetId ?? '');
+    }
+    case 'unlock_action':
+      if (effect.targetId === 'GENERATE_SYNTHETIC_DATASET') {
+        return t('research.synthetic.title', undefined, locale);
+      }
+      if (effect.targetId === 'ENQUEUE_AUTO_BUILD') {
+        return t('research.auto_batch_assembly.name', undefined, locale);
+      }
+      return effect.targetId ?? '';
+    case 'unlock_contract_tier':
+      return t('common.tier', { tier: effect.value ?? 0 }, locale);
+    case 'inference_vram_mult':
+    case 'multi_model_overhead_mult':
+    case 'training_vram_mult':
+    case 'training_speed_mult':
+    case 'inference_efficiency_mult':
+    case 'multi_server_training_speed_mult':
+    case 'dataset_quality_mult':
+    case 'idle_power_mult':
+    case 'io_speed_mult':
+    case 'hvac_capacity_mult':
+    case 'electricity_rate_mult':
+    case 'wear_rate_mult':
+    case 'cyber_attack_mitigation':
+      return `×${effect.value ?? 1}`;
+    case 'model_base_quality_bonus':
+      return `+${effect.value ?? 0}`;
+    case 'pue_bonus':
+      return `PUE ${effect.value ?? 0}`;
+    case 'thermal_throttle_threshold_bonus_c':
+      return `+${effect.value ?? 0} °C`;
+    case 'bulk_component_discount':
+      return `−${Math.round((effect.value ?? 0) * 100)}%`;
+    case 'parallel_research_slots':
+      return t('research.slots', { active: 0, max: effect.value ?? 1 }, locale);
+    default:
+      return effect.kind;
+  }
+}
 
 export function ResearchPanel() {
   const game = useGameStore((s) => s.game);
@@ -110,7 +168,6 @@ export function ResearchPanel() {
       }
     >
       <div className="space-y-4">
-        {/* Branch tabs */}
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/75 p-1">
           <button
             type="button"
@@ -151,7 +208,6 @@ export function ResearchPanel() {
           })}
         </div>
 
-        {/* Synthetic Dataset Quick Generator */}
         <div
           className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3.5 ${
             synthUnlocked
@@ -217,22 +273,19 @@ export function ResearchPanel() {
           )}
         </div>
 
-        {/* 5 Branch columns */}
         <div
           className={`grid gap-3 ${
             selectedBranch === 'all'
               ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-5'
-              : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3'
+              : 'grid-cols-1'
           }`}
         >
           {visibleBranches.map((branch) => {
             const meta = BRANCH_META[branch];
             const Icon = meta.icon;
-            const branchNodes = RESEARCH_NODES.filter((n) => n.branch === branch);
-
-            if (selectedBranch !== 'all') {
-              return branchNodes.map((node) => renderNodeCard(node, meta, branch));
-            }
+            const branchNodes = RESEARCH_NODES.filter((n) => n.branch === branch).sort(
+              (a, b) => a.tier - b.tier || a.id.localeCompare(b.id),
+            );
 
             return (
               <div
@@ -244,10 +297,49 @@ export function ResearchPanel() {
                   <h3 className="truncate text-xs font-bold text-dc-text">
                     {t(`research.branch.${branch}`, undefined, game.locale)}
                   </h3>
+                  <span className="ml-auto font-mono text-[10px] text-dc-muted">
+                    {branchNodes.length}
+                  </span>
                 </div>
-                <div className="flex flex-col gap-2.5">
-                  {branchNodes.map((node) => renderNodeCard(node, meta, branch))}
-                </div>
+                {selectedBranch === 'all' ? (
+                  <div className="flex max-h-[58vh] flex-col gap-2.5 overflow-y-auto pr-0.5">
+                    {RESEARCH_TIERS.map((tier) => {
+                      const tierNodes = branchNodes.filter((n) => n.tier === tier);
+                      if (tierNodes.length === 0) return null;
+                      return (
+                        <div key={`${branch}-t${tier}`} className="space-y-1.5">
+                          <div className="font-mono text-[9px] font-bold uppercase tracking-wide text-dc-muted">
+                            {t('research.tierBadge', { tier }, game.locale)}
+                          </div>
+                          {tierNodes.map((node) => renderNodeCard(node, meta))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-3 xl:grid-cols-5">
+                    {RESEARCH_TIERS.map((tier) => {
+                      const tierNodes = branchNodes.filter((n) => n.tier === tier);
+                      return (
+                        <div
+                          key={`${branch}-col-t${tier}`}
+                          className="flex min-h-[8rem] flex-col gap-2 rounded-lg border border-dc-border/50 bg-dc-bg/40 p-2"
+                        >
+                          <div className="font-mono text-[9px] font-bold uppercase tracking-wide text-dc-muted">
+                            {t('research.tierBadge', { tier }, game.locale)}
+                          </div>
+                          {tierNodes.length === 0 ? (
+                            <span className="text-[10px] text-dc-muted">
+                              {t('common.none', undefined, game.locale)}
+                            </span>
+                          ) : (
+                            tierNodes.map((node) => renderNodeCard(node, meta))
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -259,7 +351,6 @@ export function ResearchPanel() {
   function renderNodeCard(
     node: ResearchNodeDef,
     meta: (typeof BRANCH_META)[ResearchBranch],
-    _branch: ResearchBranch,
   ) {
     const status = getNodeStatus(node);
     const activeProj = research.activeProjects.find((p) => p.nodeId === node.id);
@@ -269,13 +360,6 @@ export function ResearchPanel() {
     const remainingDays = activeProj
       ? Math.max(0, activeProj.durationDays - activeProj.progressDays)
       : node.durationDays;
-
-    const prereqNames = node.prereqIds
-      .map((id) => {
-        const def = getResearchNodeById(id);
-        return def ? t(def.nameKey, undefined, game.locale) : id;
-      })
-      .join(', ');
 
     const canAfford =
       research.pointsRp >= node.costRp && game.economy.balanceEur >= node.costEur;
@@ -325,10 +409,54 @@ export function ResearchPanel() {
             {t(node.descriptionKey, undefined, game.locale)}
           </p>
 
+          {node.prereqIds.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {node.prereqIds.map((id) => {
+                const def = getResearchNodeById(id);
+                const met = research.unlockedNodeIds.includes(id);
+                return (
+                  <span
+                    key={id}
+                    className={`rounded px-1.5 py-0.5 text-[9px] ${
+                      met
+                        ? 'bg-dc-money/15 text-dc-money'
+                        : 'bg-dc-energy/15 text-dc-energy'
+                    }`}
+                  >
+                    {def ? t(def.nameKey, undefined, game.locale) : id}
+                  </span>
+                );
+              })}
+            </div>
+          )}
           {node.prereqIds.length > 0 && status === 'locked' && (
             <p className="text-[10px] text-dc-energy/90">
-              {t('research.prereqs', { list: prereqNames }, game.locale)}
+              {t(
+                'research.prereqs',
+                {
+                  list: node.prereqIds
+                    .map((id) => {
+                      const def = getResearchNodeById(id);
+                      return def ? t(def.nameKey, undefined, game.locale) : id;
+                    })
+                    .join(', '),
+                },
+                game.locale,
+              )}
             </p>
+          )}
+
+          {node.effects.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {node.effects.map((effect, idx) => (
+                <span
+                  key={`${node.id}-fx-${idx}`}
+                  className="rounded border border-dc-border/70 bg-dc-bg/70 px-1.5 py-0.5 font-mono text-[9px] text-dc-muted"
+                >
+                  {formatEffectTag(effect, game.locale)}
+                </span>
+              ))}
+            </div>
           )}
         </div>
 

@@ -1,7 +1,14 @@
 import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
+import { computeCloneRackQuote, getModelInferenceVramGb } from './availability';
 import { getRackUsedUnits, getServerRackUnits } from './cluster';
+import {
+  createServerInstanceRecord,
+  evaluateServerBuild,
+  getSpecPartList,
+} from './compatibility';
 import type { GridEngine, GridPlacementCheck } from './contracts';
 import { roundTo } from './notifications';
+import { stepFacilityPhysics } from './physics';
 import { hasResearch } from './research';
 import type {
   ActionResult,
@@ -12,6 +19,8 @@ import type {
   PlaceableObjectType,
   RackInstance,
   RackObjectType,
+  ServerInferenceAssignment,
+  ServerInstance,
 } from './types';
 
 export function getEffectiveFootprint(
@@ -164,16 +173,7 @@ export function placeObject(
 
   if (def.category === 'rack') {
     rackId = `rack_${state.nextIds.rack}`;
-    const rackLabelPrefix =
-      objectType === 'floor_stand'
-        ? 'Suelo'
-        : objectType === 'workbench_rack'
-          ? 'Banco'
-          : objectType === 'rack_12u'
-            ? 'Rack 12U'
-            : objectType === 'rack_42u'
-              ? 'Rack 42U'
-              : 'Rack 24U';
+    const rackLabelPrefix = getRackLabelPrefix(objectType);
     const newRack: RackInstance = {
       id: rackId,
       facilityId,
@@ -525,6 +525,243 @@ export function mountServerToRack(
     },
     ok: true,
   };
+}
+
+function getRackLabelPrefix(objectType: PlaceableObjectType): string {
+  switch (objectType) {
+    case 'floor_stand':
+      return 'Suelo';
+    case 'workbench_rack':
+      return 'Banco';
+    case 'rack_12u':
+      return 'Rack 12U';
+    case 'rack_24u':
+      return 'Rack 24U';
+    case 'rack_42u':
+      return 'Rack 42U';
+    case 'rack_48u_hd':
+      return 'Rack 48U HD';
+    default:
+      return 'Rack';
+  }
+}
+
+function consumeInventoryParts(
+  inventory: Record<string, number>,
+  needed: Record<string, number>,
+): Record<string, number> {
+  const nextInventory = { ...inventory };
+  for (const [componentId, quantity] of Object.entries(needed)) {
+    const owned = nextInventory[componentId] ?? 0;
+    const left = owned - quantity;
+    if (left > 0) {
+      nextInventory[componentId] = left;
+    } else {
+      delete nextInventory[componentId];
+    }
+  }
+  return nextInventory;
+}
+
+function copyPublishedInferenceAssignments(
+  state: GameState,
+  sourceAssignments: ServerInferenceAssignment[],
+  serverVramGb: number,
+): ServerInferenceAssignment[] {
+  const copied: ServerInferenceAssignment[] = [];
+  let usedVramGb = 0;
+
+  for (const assignment of sourceAssignments) {
+    const model = state.models.find((m) => m.id === assignment.modelId);
+    if (!model || model.status !== 'published') continue;
+
+    const vramGb = getModelInferenceVramGb(state, model.size);
+    if (usedVramGb + vramGb > serverVramGb) continue;
+
+    copied.push({
+      modelId: model.id,
+      vramGb,
+      weightPct: assignment.weightPct,
+    });
+    usedVramGb += vramGb;
+  }
+
+  return copied;
+}
+
+export function cloneRack(
+  state: GameState,
+  sourceRackId: string,
+  targetFacilityId: FacilityId,
+  gridX: number,
+  gridY: number,
+  rotation: GridRotation,
+  buyMissingParts: boolean,
+  copyInferenceAssignments: boolean = false,
+): ActionResult {
+  const sourceRack = state.racks.find((r) => r.id === sourceRackId);
+  if (!sourceRack) {
+    return { state, ok: false, errorCode: 'error.invalidRack' };
+  }
+
+  const quote = computeCloneRackQuote(state, sourceRackId, targetFacilityId, buyMissingParts);
+  if (!quote.ok) {
+    return {
+      state,
+      ok: false,
+      errorCode: quote.blockingReasonCode ?? 'error.invalidRack',
+    };
+  }
+
+  const rackObjectType = sourceRack.objectType as PlaceableObjectType;
+  const placement = canPlaceObject(
+    state,
+    targetFacilityId,
+    rackObjectType,
+    gridX,
+    gridY,
+    rotation,
+  );
+  if (!placement.ok) {
+    return { state, ok: false, errorCode: placement.reasonCode ?? 'error.objectNotAllowed' };
+  }
+
+  const def = getPlaceableById(rackObjectType);
+  if (!def || def.category !== 'rack') {
+    return { state, ok: false, errorCode: 'error.objectNotAllowed' };
+  }
+
+  const sourceServers = sourceRack.serverIds
+    .map((id) => state.servers.find((s) => s.id === id))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+  const needed: Record<string, number> = {};
+  for (const server of sourceServers) {
+    for (const entry of getSpecPartList(server.spec)) {
+      needed[entry.componentId] = (needed[entry.componentId] ?? 0) + entry.quantity;
+    }
+  }
+
+  const nextInventory = consumeInventoryParts(state.inventory, needed);
+  const itemId = `item_${state.nextIds.gridItem}`;
+  const rackId = `rack_${state.nextIds.rack}`;
+  const rackLabel = `${getRackLabelPrefix(rackObjectType)} #${state.nextIds.rack}`;
+
+  const newRack: RackInstance = {
+    id: rackId,
+    facilityId: targetFacilityId,
+    objectType: sourceRack.objectType,
+    label: rackLabel,
+    gridX,
+    gridY,
+    capacityU: def.capacityU ?? sourceRack.capacityU,
+    serverIds: [],
+  };
+
+  const newItem: GridItem = {
+    id: itemId,
+    facilityId: targetFacilityId,
+    objectType: rackObjectType,
+    gridX,
+    gridY,
+    width: def.width,
+    height: def.height,
+    rotation,
+    wallMounted: def.wallMounted,
+    fixed: false,
+    rackId,
+  };
+
+  let nextServerCounter = state.nextIds.server;
+  const clonedServers: ServerInstance[] = [];
+  const clonedServerIds: string[] = [];
+  let nextModels = state.models;
+
+  for (const source of sourceServers) {
+    const evalResult = evaluateServerBuild(source.spec);
+    if (!evalResult.valid) {
+      return { state, ok: false, errorCode: 'error.invalidBuild' };
+    }
+
+    const serverId = `srv_${nextServerCounter}`;
+    nextServerCounter += 1;
+    const cloned = createServerInstanceRecord({
+      id: serverId,
+      name: `${source.name} copy`,
+      templateId: source.templateId,
+      facilityId: targetFacilityId,
+      rackId,
+      spec: source.spec,
+      stats: evalResult.stats,
+      createdAtDay: state.clock.day,
+    });
+
+    if (copyInferenceAssignments) {
+      const copied = copyPublishedInferenceAssignments(
+        state,
+        source.inferenceAssignments ?? [],
+        cloned.stats.vramGb,
+      );
+      if (copied.length > 0) {
+        cloned.workload = 'inference';
+        cloned.inferenceAssignments = copied;
+        cloned.assignedProjectId = copied[0]?.modelId ?? null;
+        nextModels = nextModels.map((model) =>
+          copied.some((a) => a.modelId === model.id)
+            ? {
+                ...model,
+                assignedInferenceServerIds: model.assignedInferenceServerIds.includes(serverId)
+                  ? model.assignedInferenceServerIds
+                  : [...model.assignedInferenceServerIds, serverId],
+              }
+            : model,
+        );
+      }
+    }
+
+    clonedServers.push(cloned);
+    clonedServerIds.push(serverId);
+  }
+
+  newRack.serverIds = clonedServerIds;
+
+  const targetFacility = state.facilities[targetFacilityId];
+  let nextState: GameState = {
+    ...state,
+    facilities: {
+      ...state.facilities,
+      [targetFacilityId]: {
+        ...targetFacility,
+        gridItems: [...targetFacility.gridItems, newItem],
+      },
+    },
+    racks: [...state.racks, newRack],
+    servers: [...state.servers, ...clonedServers],
+    models: nextModels,
+    inventory: nextInventory,
+    economy: {
+      ...state.economy,
+      balanceEur: roundTo(state.economy.balanceEur - quote.totalCostEur, 2),
+      dayAccumulator: {
+        ...state.economy.dayAccumulator,
+        capexEur: roundTo(state.economy.dayAccumulator.capexEur + quote.totalCostEur, 2),
+      },
+      lifetimeExpensesEur: roundTo(state.economy.lifetimeExpensesEur + quote.totalCostEur, 2),
+    },
+    nextIds: {
+      ...state.nextIds,
+      gridItem: state.nextIds.gridItem + 1,
+      rack: state.nextIds.rack + 1,
+      server: nextServerCounter,
+    },
+    flags: {
+      ...state.flags,
+      firstServerBuilt: clonedServers.length > 0 ? true : state.flags.firstServerBuilt,
+    },
+  };
+
+  nextState = stepFacilityPhysics(nextState, targetFacilityId).state;
+  return { state: nextState, ok: true };
 }
 
 export function unmountServerFromRack(state: GameState, serverId: string): ActionResult {

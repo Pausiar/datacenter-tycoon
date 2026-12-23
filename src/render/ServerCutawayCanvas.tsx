@@ -194,13 +194,15 @@ export function ServerCutawayCanvas({
 
       const formFactor = chassis?.formFactor ?? 'RACK_2U';
       const isTower = formFactor === 'TOWER';
-      const is4U = formFactor === 'RACK_4U';
-      const maxGpus = Math.max(2, Math.min(4, chassis?.maxGpus ?? mobo?.pcieGpuSlots ?? 2));
+      const isTallChassis = formFactor === 'RACK_4U' || formFactor === 'RACK_6U' || formFactor === 'RACK_8U';
+      const maxGpus = Math.max(1, Math.min(8, chassis?.maxGpus ?? mobo?.pcieGpuSlots ?? 2));
       const maxCpuSockets = Math.max(1, Math.min(2, mobo?.cpuSockets ?? 1));
-      const maxRamSlots = Math.max(4, Math.min(8, mobo?.ramSlots ?? 4));
-      const maxStorageBays = Math.max(3, Math.min(8, chassis?.storageBays ?? 4));
-      const maxPsuBays = Math.max(1, Math.min(2, chassis?.psuBays ?? 1));
-      const isLiquid = cooling?.id === 'cool_cryoflow_liquid';
+      const maxRamSlots = Math.max(4, Math.min(16, mobo?.ramSlots ?? 4));
+      const maxStorageBays = Math.max(3, Math.min(16, chassis?.storageBays ?? 4));
+      const maxPsuBays = Math.max(1, Math.min(4, chassis?.psuBays ?? 1));
+      const coolingKind = cooling?.coolingKind ?? (cooling?.id === 'cool_cryoflow_liquid' ? 'liquid' : 'air');
+      const isLiquid = coolingKind === 'liquid' || coolingKind === 'immersion';
+      const isImmersion = coolingKind === 'immersion';
       const isHighFlow = cooling?.id === 'cool_cryoflow_high';
       const displayTemp = cur.temperatureC ?? cur.stats.estimatedLoadTempC;
 
@@ -224,7 +226,7 @@ export function ServerCutawayCanvas({
       const padX = Math.max(24, w * 0.07);
       const padY = Math.max(22, h * 0.09);
       const chW = snapPixel(isTower ? Math.min(w - padX * 2, (h - padY * 2) * 1.48) : w - padX * 2);
-      const chH = snapPixel(is4U ? h - padY * 2 : Math.min(h - padY * 2, chW * 0.66));
+      const chH = snapPixel(isTallChassis ? h - padY * 2 : Math.min(h - padY * 2, chW * 0.66));
       const chX = snapPixel((w - chW) / 2);
       const chY = snapPixel((h - chH) / 2);
 
@@ -428,7 +430,7 @@ export function ServerCutawayCanvas({
           // Brushed metal IHS cap + cooler block plate
           ctx.fillStyle = '#CBD5E1';
           ctx.fillRect(cx + 6, cy + 6, cpuSize - 12, cpuSize - 12);
-          ctx.fillStyle = isLiquid ? '#0E7490' : '#475569';
+          ctx.fillStyle = isImmersion ? '#155E75' : isLiquid ? '#0E7490' : '#475569';
           ctx.fillRect(cx + 10, cy + 10, cpuSize - 20, cpuSize - 20);
           if (isLiquid) {
             ctx.fillStyle = PALETTE.compute;
@@ -453,28 +455,34 @@ export function ServerCutawayCanvas({
       // 4. RAM DIMM banks (adjacent to CPU sockets)
       const ramX = cpuZoneX + cpuZoneW + 14;
       const ramY = cpuZoneY;
-      const stickW = maxRamSlots === 8 ? 6 : 9;
-      const stickGap = 3;
-      const ramW = maxRamSlots * (stickW + stickGap) + 4;
+      const ramRows = maxRamSlots > 8 ? 2 : 1;
+      const ramCols = Math.ceil(maxRamSlots / ramRows);
+      const stickW = ramCols >= 8 ? 5 : ramCols >= 6 ? 6 : 9;
+      const stickGap = ramCols >= 8 ? 2 : 3;
+      const ramW = ramCols * (stickW + stickGap) + 4;
       const ramH = cpuSize;
+      const stickH = ramRows === 2 ? Math.floor((ramH - 8) / 2) : ramH - 4;
 
       ctx.fillStyle = '#071F18';
       ctx.fillRect(ramX - 3, ramY - 2, ramW + 4, ramH + 4);
 
       for (let i = 0; i < maxRamSlots; i++) {
-        const sx = ramX + i * (stickW + stickGap);
+        const col = i % ramCols;
+        const row = Math.floor(i / ramCols);
+        const sx = ramX + col * (stickW + stickGap);
+        const sy = ramY + 2 + row * (stickH + 2);
         const installed = Boolean(ram && i < cur.spec.ramCount);
         ctx.fillStyle = installed
-          ? ram?.memoryType === 'DDR5_ECC'
+          ? ram?.memoryType === 'DDR5_ECC' || ram?.memoryType === 'HBM_UNIFIED'
             ? PALETTE.money
             : PALETTE.compute
           : '#1E293B';
-        ctx.fillRect(sx, ramY + 2, stickW, ramH - 4);
+        ctx.fillRect(sx, sy, stickW, stickH);
         if (installed) {
           ctx.fillStyle = SHADES.pcbGold;
-          ctx.fillRect(sx + 1, ramY + ramH - 4, stickW - 2, 2);
+          ctx.fillRect(sx + 1, sy + stickH - 3, Math.max(1, stickW - 2), 2);
           ctx.fillStyle = hexToRgba('#FFFFFF', 0.25);
-          ctx.fillRect(sx + 1, ramY + 4, stickW - 2, 4);
+          ctx.fillRect(sx + 1, sy + 2, Math.max(1, stickW - 2), Math.min(4, stickH - 4));
         }
       }
 
@@ -494,14 +502,14 @@ export function ServerCutawayCanvas({
       const gpuBayW = mbW - 24;
       const gpuBayH = Math.max(58, mbH - (gpuBayY - mbY) - 10);
 
-      const gpuCardGap = 6;
-      const cardH = Math.max(18, Math.floor((gpuBayH - gpuCardGap * (maxGpus - 1)) / maxGpus));
-      const actualCardH = Math.min(cardH, is4U ? 34 : 28);
+      const gpuCardGap = maxGpus > 4 ? 3 : 6;
+      const cardH = Math.max(12, Math.floor((gpuBayH - gpuCardGap * (maxGpus - 1)) / maxGpus));
+      const actualCardH = Math.min(cardH, isTallChassis ? 34 : 28);
       const gpuAccent = gpu?.brand === 'CompuCore' ? PALETTE.compute : PALETTE.money;
 
       for (let g = 0; g < maxGpus; g++) {
         const gy = gpuBayY + g * (actualCardH + gpuCardGap);
-        if (gy + actualCardH > gpuBayY + gpuBayH + 4) break;
+        if (gy + actualCardH > gpuBayY + gpuBayH + 8) break;
         const installed = Boolean(gpu && g < cur.spec.gpuCount);
 
         if (installed) {
@@ -560,14 +568,31 @@ export function ServerCutawayCanvas({
       // Cooling module (top-right radiator / fan array)
       const coolY = inY + 6;
       const coolH = snapPixel(inH * 0.3);
-      ctx.fillStyle = cooling ? '#1E293B' : '#0F172A';
-      ctx.strokeStyle = cooling ? (isLiquid ? PALETTE.compute : '#64748B') : hexToRgba(PALETTE.muted, 0.35);
+      ctx.fillStyle = cooling ? (isImmersion ? '#0B3A4A' : '#1E293B') : '#0F172A';
+      ctx.strokeStyle = cooling
+        ? isImmersion
+          ? '#67E8F9'
+          : isLiquid
+            ? PALETTE.compute
+            : '#64748B'
+        : hexToRgba(PALETTE.muted, 0.35);
       ctx.lineWidth = 1.5;
       ctx.fillRect(sideX, coolY, sideW, coolH);
       ctx.strokeRect(sideX, coolY, sideW, coolH);
 
       if (cooling) {
-        const fanNum = isLiquid || isHighFlow ? 2 : 1;
+        if (isImmersion) {
+          const fluidPulse = 0.28 + 0.12 * Math.sin(timeMs * 0.004);
+          ctx.fillStyle = hexToRgba('#22D3EE', fluidPulse);
+          ctx.fillRect(sideX + 4, coolY + 4, sideW - 8, coolH - 8);
+          ctx.fillStyle = hexToRgba('#CFFAFE', 0.35);
+          for (let b = 0; b < 5; b++) {
+            const bx = sideX + 10 + ((timeMs * 0.02 + b * 17) % Math.max(8, sideW - 20));
+            const by = coolY + 10 + ((b * 11 + timeMs * 0.01) % Math.max(8, coolH - 20));
+            ctx.fillRect(snapPixel(bx), snapPixel(by), 2, 2);
+          }
+        }
+        const fanNum = isImmersion ? 0 : isLiquid || isHighFlow ? 2 : 1;
         const r = Math.min(sideW * 0.24, coolH * 0.36);
         for (let f = 0; f < fanNum; f++) {
           const fx = fanNum === 1 ? sideX + sideW / 2 : sideX + sideW * (f === 0 ? 0.3 : 0.7);
@@ -583,7 +608,7 @@ export function ServerCutawayCanvas({
         }
 
         // Liquid cooling glowing cyan braided loop connecting radiator to CPU socket
-        if (isLiquid && cpu) {
+        if (isLiquid && !isImmersion && cpu) {
           const tubeAlpha = 0.75 + 0.25 * Math.sin(timeMs * 0.006);
           ctx.strokeStyle = hexToRgba(PALETTE.compute, tubeAlpha);
           ctx.lineWidth = 3.5;
@@ -612,6 +637,11 @@ export function ServerCutawayCanvas({
             cpuZoneY + cpuSize - 12,
           );
           ctx.stroke();
+        }
+
+        if (isImmersion) {
+          ctx.fillStyle = hexToRgba('#67E8F9', 0.16);
+          ctx.fillRect(inX + 2, inY + 2, inW - 4, inH - 4);
         }
       }
 

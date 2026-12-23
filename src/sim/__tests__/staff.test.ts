@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { EMPLOYEE_ROLE_EFFECT_CAPS } from '@/data/staff';
-import { createServerTemplateRecord } from '../compatibility';
+import { getComponentById } from '@/data/components';
+import { getEffectiveComponentPrice } from '../availability';
+import { createServerTemplateRecord, getSpecPartList } from '../compatibility';
 import { SIM_CONSTANTS } from '../contracts';
 import { createInitialGameState } from '../initialState';
 import { getMaintenanceCostEur, getRepairCostEur } from '../physics';
@@ -104,6 +106,7 @@ function makeServer(
     stats: tpl.stats,
     workload: 'idle',
     assignedProjectId: null,
+    inferenceAssignments: [],
     wear: 0,
     status: 'ok',
     createdAtDay: 1,
@@ -644,8 +647,10 @@ describe('StaffEngine — template auto-build queue', () => {
 
   it('builds queued servers within hardware_eng daily capacity, rack space, and budget with bulk discount', () => {
     const base = withTemplate(createInitialGameState({ seed: 21 }));
-    const tplCost = base.templates[0].stats.buildCostEur;
-    const discountedCost = Math.round(tplCost * 0.92 * 100) / 100;
+    const discountedCost = getSpecPartList(STARTER_TOWER_SPEC).reduce((sum, part) => {
+      const comp = getComponentById(part.componentId)!;
+      return sum + Math.round(comp.priceEur * 0.92 * 100) / 100 * part.quantity;
+    }, 0);
 
     // Lead hardware_eng can build 3/day, but rack_1 (4U) only fits 2x 2U towers
     let state: GameState = {
@@ -711,5 +716,120 @@ describe('StaffEngine — template auto-build queue', () => {
     state = { ...state, templates: [] };
     const cleaned = stepAutoBuildQueue(state);
     expect(cleaned.automation.buildQueue).toHaveLength(0);
+  });
+
+  it('prices auto-build missing parts with GPU shortage multipliers and pauses research-locked templates', () => {
+    const base = withTemplate(createInitialGameState({ seed: 23 }));
+    let shortageState: GameState = {
+      ...base,
+      economy: { ...base.economy, balanceEur: 80000 },
+      employees: [makeEmployee({ id: 'h1', role: 'hardware_eng', seniority: 'lead' })],
+      events: {
+        ...base.events,
+        componentPriceMultipliers: { gpu: 1.35 },
+        activeEvents: [
+          {
+            id: 'evt_gpu',
+            kind: 'gpu_shortage',
+            severity: 'warning',
+            titleKey: 'event.gpu_shortage.title',
+            descriptionKey: 'event.gpu_shortage.desc',
+            startedAtDay: 1,
+            remainingTicks: 20,
+            resolved: false,
+            chosenOptionId: null,
+            choices: [],
+          },
+        ],
+      },
+      automation: { ...base.automation, dailyAutoBudgetEur: 50000 },
+    };
+    shortageState = enqueueAutoBuild(shortageState, {
+      templateId: 'tpl_1',
+      facilityId: 'garage',
+      targetRackId: 'rack_1',
+      quantity: 1,
+      buyMissingParts: true,
+    }).state;
+
+    const expectedShortageCost = getSpecPartList(STARTER_TOWER_SPEC).reduce((sum, part) => {
+      const comp = getComponentById(part.componentId)!;
+      return sum + getEffectiveComponentPrice(shortageState, comp) * part.quantity;
+    }, 0);
+    const afterShortage = stepAutoBuildQueue(shortageState);
+    expect(afterShortage.servers).toHaveLength(1);
+    expect(afterShortage.economy.balanceEur).toBeCloseTo(80000 - expectedShortageCost, 2);
+    expect(expectedShortageCost).toBeGreaterThan(base.templates[0].stats.buildCostEur);
+
+    const lockedSpec: ServerBuildSpec = {
+      chassisId: 'chassis_rack_4u',
+      motherboardId: 'mb_xserver_pro_4u',
+      cpuId: 'cpu_xeonix_9480',
+      cpuCount: 2,
+      ramId: 'ram_hyperbit_256_ecc',
+      ramCount: 4,
+      gpuId: 'gpu_compucore_a700',
+      gpuCount: 4,
+      storageId: 'ssd_flashvolt_8tb_pro',
+      storageCount: 2,
+      psuId: 'psu_voltcore_2000_red',
+      psuCount: 2,
+      coolingId: 'cool_cryoflow_liquid',
+      networkId: 'nic_netpulse_100g',
+    };
+    const lockedTpl = createServerTemplateRecord('tpl_locked', 'Locked4U', lockedSpec, 1);
+    let lockedState: GameState = {
+      ...base,
+      templates: [lockedTpl],
+      economy: { ...base.economy, balanceEur: 200000 },
+      employees: [
+        makeEmployee({
+          id: 'h1',
+          role: 'hardware_eng',
+          seniority: 'lead',
+          assignedFacilityId: 'nave-b1',
+        }),
+      ],
+      automation: { ...base.automation, dailyAutoBudgetEur: 200000 },
+      facilities: {
+        ...base.facilities,
+        'nave-b1': { ...base.facilities['nave-b1'], unlocked: true },
+      },
+    };
+    const placed = {
+      ...lockedState,
+      racks: [
+        ...lockedState.racks,
+        {
+          id: 'rack_nave',
+          facilityId: 'nave-b1' as const,
+          objectType: 'rack_24u' as const,
+          label: 'Rack 24U #9',
+          gridX: 1,
+          gridY: 1,
+          capacityU: 24,
+          serverIds: [],
+        },
+      ],
+    };
+    lockedState = enqueueAutoBuild(placed, {
+      templateId: 'tpl_locked',
+      facilityId: 'nave-b1',
+      targetRackId: 'rack_nave',
+      quantity: 1,
+      buyMissingParts: true,
+    }).state;
+
+    const paused = stepAutoBuildQueue(lockedState);
+    expect(paused.servers).toHaveLength(0);
+    expect(paused.automation.buildQueue).toHaveLength(1);
+    expect(paused.automation.buildQueue[0].remainingCount).toBe(1);
+
+    const unlocked = stepAutoBuildQueue({
+      ...paused,
+      research: { ...paused.research, unlockedNodeIds: ['hw_rack_architecture'] },
+    });
+    expect(unlocked.servers).toHaveLength(1);
+    expect(unlocked.automation.buildQueue).toHaveLength(0);
   });
 });

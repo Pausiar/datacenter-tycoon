@@ -13,8 +13,10 @@ import type {
   AITrainingPhase,
   ActionResult,
   ApiPriceTier,
+  DatasetDefinition,
   GameState,
   QualityBreakdown,
+  ServerInstance,
   TrainingLogEntry,
 } from './types';
 
@@ -24,7 +26,99 @@ const SIZE_EFFICIENCY_MOD: Record<AIModelSize, number> = {
   '7B': -2,
   '13B': -5,
   '30B': -8,
+  '70B': -12,
+  '120B': -16,
 };
+
+export type TrainingSoftWarningCode =
+  | 'lowNicForMultiNode'
+  | 'lowStorageForDataset'
+  | 'ramBelowHalfVram';
+
+export interface TrainingEfficiencyBreakdown {
+  nicAllReduceFactor: number;
+  nvmeStagingFactor: number;
+  hostRamFactor: number;
+  combinedFactor: number;
+  minNetworkGbps: number;
+  totalStorageTb: number;
+  datasetSizeTb: number;
+  serverCount: number;
+  warnings: TrainingSoftWarningCode[];
+}
+
+function readStateSyntheticDatasets(state: GameState): DatasetDefinition[] {
+  const extra = (state as GameState & { syntheticDatasets?: DatasetDefinition[] }).syntheticDatasets;
+  return Array.isArray(extra) ? extra : [];
+}
+
+export function resolveTrainingDataset(
+  state: GameState,
+  datasetId: string,
+): DatasetDefinition | undefined {
+  const fromState = readStateSyntheticDatasets(state).find((dataset) => dataset.id === datasetId);
+  if (fromState) return fromState;
+  const staticDef = getDatasetById(datasetId);
+  if (staticDef) return staticDef;
+  if (isSyntheticDatasetId(datasetId)) {
+    return buildSyntheticDatasetDef(datasetId);
+  }
+  return undefined;
+}
+
+function nicAllReduceFactor(serverCount: number, minNetworkGbps: number): number {
+  if (serverCount <= 1) return 1;
+  if (minNetworkGbps < 10) return 0.78;
+  if (minNetworkGbps < 100) return serverCount > 3 ? 0.9 : 1;
+  if (minNetworkGbps < 400) return 0.97;
+  if (minNetworkGbps < 800) return 1;
+  return 1.05;
+}
+
+export function computeTrainingEfficiencyBreakdown(
+  _state: GameState,
+  servers: ServerInstance[],
+  dataset: DatasetDefinition | undefined,
+): TrainingEfficiencyBreakdown {
+  const operational = servers.filter((server) => server.status !== 'faulted');
+  const serverCount = operational.length;
+  const minNetworkGbps =
+    serverCount > 0 ? Math.min(...operational.map((server) => server.stats.networkGbps)) : 0;
+  const totalStorageTb = operational.reduce((acc, server) => acc + server.stats.storageTb, 0);
+  const datasetSizeTb = dataset?.sizeTb ?? 0;
+  const warnings: TrainingSoftWarningCode[] = [];
+
+  const nicFactor = nicAllReduceFactor(serverCount, minNetworkGbps);
+  if (serverCount > 1 && minNetworkGbps < 10) {
+    warnings.push('lowNicForMultiNode');
+  } else if (serverCount > 3 && minNetworkGbps < 100) {
+    warnings.push('lowNicForMultiNode');
+  }
+
+  let nvmeStagingFactor = 1;
+  if (dataset && totalStorageTb < dataset.sizeTb * 1.5) {
+    nvmeStagingFactor = 0.85;
+    warnings.push('lowStorageForDataset');
+  }
+
+  let hostRamFactor = 1;
+  if (operational.some((server) => server.stats.ramGb < server.stats.vramGb * 0.5)) {
+    hostRamFactor = 0.92;
+    warnings.push('ramBelowHalfVram');
+  }
+
+  return {
+    nicAllReduceFactor: nicFactor,
+    nvmeStagingFactor,
+    hostRamFactor,
+    combinedFactor: roundTo(nicFactor * nvmeStagingFactor * hostRamFactor, 4),
+    minNetworkGbps,
+    totalStorageTb: roundTo(totalStorageTb, 2),
+    datasetSizeTb,
+    serverCount,
+    warnings,
+  };
+}
 
 export function getPhaseForProgress(progressPct: number): AITrainingPhase {
   if (progressPct < PHASE_RANGES.pretraining.endPct) return 'pretraining';
@@ -34,13 +128,12 @@ export function getPhaseForProgress(progressPct: number): AITrainingPhase {
   return 'publication';
 }
 
-export function estimateModelQuality(
+export function estimateModelQualityFromDataset(
   size: AIModelSize,
   specialty: AISpecialty,
-  datasetId: string,
+  dataset: DatasetDefinition | undefined,
 ): QualityBreakdown {
   const sizeCfg = getModelSizeConfig(size);
-  const dataset = getDatasetById(datasetId);
 
   const sizeTb = dataset?.sizeTb ?? 0.2;
   const quality = dataset?.quality ?? 30;
@@ -87,6 +180,17 @@ export function estimateModelQuality(
   };
 }
 
+export function estimateModelQuality(
+  size: AIModelSize,
+  specialty: AISpecialty,
+  datasetId: string,
+): QualityBreakdown {
+  const dataset =
+    getDatasetById(datasetId) ??
+    (isSyntheticDatasetId(datasetId) ? buildSyntheticDatasetDef(datasetId) : undefined);
+  return estimateModelQualityFromDataset(size, specialty, dataset);
+}
+
 export function validateTrainingAssignment(
   state: GameState,
   size: AIModelSize,
@@ -98,9 +202,7 @@ export function validateTrainingAssignment(
     return { ok: false, errorCode: 'error.researchLocked', totalVramGb: 0, totalTflops: 0 };
   }
 
-  const dataset =
-    getDatasetById(datasetId) ??
-    (isSyntheticDatasetId(datasetId) ? buildSyntheticDatasetDef(datasetId) : undefined);
+  const dataset = resolveTrainingDataset(state, datasetId);
   if (!dataset || !state.ownedDatasetIds.includes(datasetId)) {
     return { ok: false, errorCode: 'error.datasetNotOwned', totalVramGb: 0, totalTflops: 0 };
   }
@@ -174,11 +276,9 @@ export function startTraining(
   );
   const assignedSet = new Set(assignedIds);
 
-  const dataset =
-    getDatasetById(datasetId) ??
-    (isSyntheticDatasetId(datasetId) ? buildSyntheticDatasetDef(datasetId) : undefined);
+  const dataset = resolveTrainingDataset(state, datasetId);
 
-  const baseQuality = estimateModelQuality(size, specialty, datasetId);
+  const baseQuality = estimateModelQualityFromDataset(size, specialty, dataset);
   const staffQualityBonus =
     getResearcherQualityBonus(state) + getDataScientistQualityBonus(state) * 100;
   const totalBonus = Math.round(
@@ -252,7 +352,12 @@ export function startTraining(
 
   const nextServers = state.servers.map((s) =>
     assignedSet.has(s.id)
-      ? { ...s, workload: 'training' as const, assignedProjectId: modelId }
+      ? {
+          ...s,
+          workload: 'training' as const,
+          assignedProjectId: modelId,
+          inferenceAssignments: [],
+        }
       : s,
   );
 
@@ -279,10 +384,23 @@ export function startTraining(
   return { state: nextState, ok: true };
 }
 
+function getAssignedTrainingServers(state: GameState, modelId: string): ServerInstance[] {
+  return state.servers.filter(
+    (server) => server.workload === 'training' && server.assignedProjectId === modelId,
+  );
+}
+
 function getWorkPerTickForModel(state: GameState, modelId: string): number {
   const groups = buildClusterGroups(state);
   const researchMods = getResearchModifiers(state);
   const aiStaffBonus = getAiTrainingSpeedBonus(state, modelId);
+  const model = state.models.find((m) => m.id === modelId);
+  const dataset = model ? resolveTrainingDataset(state, model.datasetId) : undefined;
+  const efficiency = computeTrainingEfficiencyBreakdown(
+    state,
+    getAssignedTrainingServers(state, modelId),
+    dataset,
+  );
   let workPerTick = 0;
   let activeServers = 0;
 
@@ -300,7 +418,13 @@ function getWorkPerTickForModel(state: GameState, modelId: string): number {
   }
 
   const multiServerMult = activeServers > 1 ? researchMods.multiServerTrainingSpeedMult : 1;
-  return workPerTick * researchMods.trainingSpeedMult * multiServerMult * (1 + aiStaffBonus);
+  return (
+    workPerTick *
+    researchMods.trainingSpeedMult *
+    multiServerMult *
+    (1 + aiStaffBonus) *
+    efficiency.combinedFactor
+  );
 }
 
 export function getActiveTrainingEtaTicks(state: GameState, model: AIModelProject): number | null {
@@ -422,7 +546,12 @@ export function stepTraining(state: GameState): GameState {
           s.workload === 'training' &&
           s.assignedProjectId &&
           completedModelIds.has(s.assignedProjectId)
-            ? { ...s, workload: 'idle' as const, assignedProjectId: null }
+            ? {
+                ...s,
+                workload: 'idle' as const,
+                assignedProjectId: null,
+                inferenceAssignments: [],
+              }
             : s,
         )
       : state.servers;
@@ -520,11 +649,29 @@ export function discardModel(state: GameState, modelId: string): ActionResult {
   }
 
   const nextModels = state.models.filter((m) => m.id !== modelId);
-  const nextServers = state.servers.map((s) =>
-    s.assignedProjectId === modelId
-      ? { ...s, workload: 'idle' as const, assignedProjectId: null }
-      : s,
-  );
+  const nextServers = state.servers.map((s) => {
+    const remainingAssignments = (s.inferenceAssignments ?? []).filter((a) => a.modelId !== modelId);
+    const hostedAsPrimary = s.assignedProjectId === modelId;
+    if (!hostedAsPrimary && remainingAssignments.length === (s.inferenceAssignments ?? []).length) {
+      return s;
+    }
+    if (s.workload === 'inference' && remainingAssignments.length > 0) {
+      return {
+        ...s,
+        inferenceAssignments: remainingAssignments,
+        assignedProjectId: remainingAssignments[0]?.modelId ?? null,
+      };
+    }
+    if (hostedAsPrimary || remainingAssignments.length !== (s.inferenceAssignments ?? []).length) {
+      return {
+        ...s,
+        workload: 'idle' as const,
+        assignedProjectId: null,
+        inferenceAssignments: [],
+      };
+    }
+    return s;
+  });
   const nextEmployees = state.employees.map((e) =>
     e.assignedProjectId === modelId
       ? { ...e, assignedProjectId: null }

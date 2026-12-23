@@ -6,13 +6,15 @@ import {
   gridEngine,
   mountServerToRack,
 } from '../index';
+import { computeCloneRackQuote } from '../availability';
 import {
   canMoveObject,
+  cloneRack,
   ensureFloorStandForServer,
   findFreeFloorTile,
   moveObject,
 } from '../grid';
-import type { ServerBuildSpec } from '../types';
+import type { AIModelProject, ServerBuildSpec } from '../types';
 
 const TOWER_SPEC: ServerBuildSpec = {
   chassisId: 'chassis_tower_dev',
@@ -227,5 +229,176 @@ describe('GridEngine and ClusterEngine', () => {
     };
     const glass = state.facilities['office-c'].gridItems.find((i) => i.objectType === 'office_glass')!;
     expect(gridEngine.removeObject(state, 'office-c', glass.id).ok).toBe(true);
+  });
+
+  it('supports 5 facilities, new placeables, allowedFacilityIds, and 2x2 rotation footprints', () => {
+    let state = createInitialGameState({ seed: 40 });
+    expect(gridEngine.canPlaceObject(state, 'metro-dc', 'rack_12u', 0, 0).reasonCode).toBe(
+      'error.facilityLocked',
+    );
+
+    state = {
+      ...state,
+      economy: { ...state.economy, balanceEur: 500000 },
+      research: {
+        ...state.research,
+        unlockedNodeIds: ['hw_rack_48u_hd', 'cool_cdu_manifold', 'power_megawatt_ups'],
+      },
+      facilities: {
+        ...state.facilities,
+        'office-c': { ...state.facilities['office-c'], unlocked: true },
+        'metro-dc': { ...state.facilities['metro-dc'], unlocked: true },
+        'campus-hq': { ...state.facilities['campus-hq'], unlocked: true },
+      },
+    };
+
+    expect(gridEngine.canPlaceObject(state, 'garage', 'rack_48u_hd', 0, 0).reasonCode).toBe(
+      'error.objectNotAllowed',
+    );
+    expect(gridEngine.canPlaceObject(state, 'office-c', 'rack_48u_hd', 1, 1).ok).toBe(true);
+    expect(gridEngine.canPlaceObject(state, 'metro-dc', 'cdu_cooling_unit', 0, 0).ok).toBe(true);
+    expect(gridEngine.canPlaceObject(state, 'campus-hq', 'ups_megawatt_bank', 0, 0).ok).toBe(true);
+    expect(gridEngine.canPlaceObject(state, 'office-c', 'cdu_cooling_unit', 1, 1).reasonCode).toBe(
+      'error.objectNotAllowed',
+    );
+
+    expect(gridEngine.canPlaceObject(state, 'metro-dc', 'rack_12u', 7, 13).reasonCode).toBe(
+      'error.tileBlocked',
+    );
+    expect(gridEngine.canPlaceObject(state, 'campus-hq', 'rack_12u', 8, 15).reasonCode).toBe(
+      'error.tileBlocked',
+    );
+    expect(gridEngine.canPlaceObject(state, 'metro-dc', 'rack_12u', 16, 0).reasonCode).toBe(
+      'error.outOfBounds',
+    );
+    expect(gridEngine.canPlaceObject(state, 'campus-hq', 'rack_12u', 0, 16).reasonCode).toBe(
+      'error.outOfBounds',
+    );
+
+    const placedCdu = gridEngine.placeObject(state, 'metro-dc', 'cdu_cooling_unit', 2, 2, 90);
+    expect(placedCdu.ok).toBe(true);
+    state = placedCdu.state;
+    const cdu = state.facilities['metro-dc'].gridItems.find((i) => i.objectType === 'cdu_cooling_unit')!;
+    expect(cdu.width).toBe(2);
+    expect(cdu.height).toBe(2);
+    expect(cdu.rotation).toBe(90);
+    expect(gridEngine.canPlaceObject(state, 'metro-dc', 'ups_megawatt_bank', 3, 3).reasonCode).toBe(
+      'error.tileOccupied',
+    );
+
+    const placedHd = gridEngine.placeObject(state, 'office-c', 'rack_48u_hd', 1, 3, 0);
+    expect(placedHd.ok).toBe(true);
+    const hdRack = placedHd.state.racks.find((r) => r.objectType === 'rack_48u_hd')!;
+    expect(hdRack.capacityU).toBe(48);
+    expect(hdRack.label).toMatch(/^Rack 48U HD #/);
+
+    const lockedResearch = {
+      ...placedHd.state,
+      research: { ...placedHd.state.research, unlockedNodeIds: [] },
+    };
+    expect(
+      gridEngine.canPlaceObject(lockedResearch, 'campus-hq', 'ups_megawatt_bank', 1, 1).reasonCode,
+    ).toBe('error.researchLocked');
+  });
+
+  it('clones a rack with inventory reuse, missing-part purchase, and optional inference copy', () => {
+    let state = createInitialGameState({ seed: 41 });
+    state = { ...state, economy: { ...state.economy, balanceEur: 80000 } };
+
+    const placed = gridEngine.placeObject(state, 'garage', 'rack_12u', 5, 5, 0);
+    expect(placed.ok).toBe(true);
+    state = placed.state;
+    const sourceRack = state.racks.find((r) => r.objectType === 'rack_12u')!;
+
+    const assembled = applyAction(state, {
+      type: 'ASSEMBLE_SERVER',
+      name: 'CloneSrc',
+      spec: TOWER_SPEC,
+      rackId: sourceRack.id,
+      facilityId: 'garage',
+      buyMissingParts: true,
+    });
+    expect(assembled.ok).toBe(true);
+    state = assembled.state;
+
+    const published: AIModelProject = {
+      id: 'model_pub',
+      name: 'Pub-1B',
+      size: '1B',
+      specialty: 'conversational',
+      datasetId: 'dataset_web_public',
+      status: 'published',
+      phase: 'publication',
+      progressPct: 100,
+      workCompletedTflopsH: 100,
+      requiredWorkTflopsH: 100,
+      lastLogProgressPct: 100,
+      estimatedQuality: { overall: 60, reasoning: 60, coding: 60, knowledge: 60, efficiency: 60 },
+      finalQuality: { overall: 60, reasoning: 60, coding: 60, knowledge: 60, efficiency: 60 },
+      priceTier: 'standard',
+      pricePerMillionTokensEur: 2,
+      assignedTrainingServerIds: [],
+      assignedInferenceServerIds: [state.servers[0].id],
+      inferenceCapacityUnits: 10,
+      inferenceDemandUnits: 8,
+      inferenceUtilization: 0.8,
+      slaRatio: 1,
+      organicDailyRevenueEur: 0,
+      logs: [],
+      createdAtDay: 1,
+      completedAtDay: 1,
+      publishedAtDay: 1,
+    };
+
+    state = {
+      ...state,
+      models: [published],
+      servers: state.servers.map((s) => ({
+        ...s,
+        workload: 'inference' as const,
+        assignedProjectId: published.id,
+        inferenceAssignments: [{ modelId: published.id, vramGb: 4, weightPct: 100 }],
+      })),
+    };
+
+    const quote = computeCloneRackQuote(state, sourceRack.id, 'garage', true);
+    expect(quote.ok).toBe(true);
+    expect(quote.serverCount).toBe(1);
+    expect(quote.hasInferenceServers).toBe(true);
+    expect(quote.frameCostEur).toBe(900);
+
+    const clonedIdle = cloneRack(state, sourceRack.id, 'garage', 6, 5, 0, true, false);
+    expect(clonedIdle.ok).toBe(true);
+    const idleCloneRack = clonedIdle.state.racks.find((r) => r.id !== sourceRack.id && r.objectType === 'rack_12u')!;
+    expect(idleCloneRack.serverIds).toHaveLength(1);
+    const idleClone = clonedIdle.state.servers.find((s) => s.id === idleCloneRack.serverIds[0])!;
+    expect(idleClone.workload).toBe('idle');
+    expect(idleClone.inferenceAssignments).toEqual([]);
+    expect(clonedIdle.state.economy.balanceEur).toBeCloseTo(
+      state.economy.balanceEur - quote.totalCostEur,
+      2,
+    );
+    expect(clonedIdle.state.facilities.garage.telemetry.totalPowerKw).toBeGreaterThan(
+      state.facilities.garage.telemetry.totalPowerKw,
+    );
+
+    const clonedCopy = cloneRack(state, sourceRack.id, 'garage', 6, 5, 0, true, true);
+    expect(clonedCopy.ok).toBe(true);
+    const copyRack = clonedCopy.state.racks.find((r) => r.serverIds.length === 1 && r.id !== sourceRack.id)!;
+    const copyServer = clonedCopy.state.servers.find((s) => s.id === copyRack.serverIds[0])!;
+    expect(copyServer.workload).toBe('inference');
+    expect(copyServer.assignedProjectId).toBe(published.id);
+    expect(copyServer.inferenceAssignments[0]?.modelId).toBe(published.id);
+    expect(
+      clonedCopy.state.models[0].assignedInferenceServerIds,
+    ).toContain(copyServer.id);
+
+    const occupied = cloneRack(clonedIdle.state, sourceRack.id, 'garage', 6, 5, 0, true, false);
+    expect(occupied.ok).toBe(false);
+    expect(occupied.errorCode).toBe('error.tileOccupied');
+
+    const lockedTarget = cloneRack(state, sourceRack.id, 'nave-b1', 0, 0, 0, true, false);
+    expect(lockedTarget.ok).toBe(false);
+    expect(lockedTarget.errorCode).toBe('error.facilityLocked');
   });
 });

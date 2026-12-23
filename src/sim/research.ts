@@ -41,6 +41,9 @@ export interface ResearchModifiers {
   wearRateMult: number;
   cyberAttackMitigation: number;
   parallelResearchSlots: number;
+  inferenceVramMult: number;
+  multiModelOverheadMult: number;
+  unlockedDatasets: string[];
   syntheticDatasetUnlocked: boolean;
   batchAssemblyUnlocked: boolean;
   cyberSocUnlocked: boolean;
@@ -69,6 +72,7 @@ export function getResearchModifiers(state: GameState): ResearchModifiers {
   const unlockedObjectIds: string[] = [];
   const unlockedModelSizes: string[] = [];
   const unlockedActions: string[] = [];
+  const unlockedDatasets: string[] = [];
   let maxContractTier = 3;
   let idlePowerMult = 1;
   let ioSpeedMult = 1;
@@ -86,6 +90,8 @@ export function getResearchModifiers(state: GameState): ResearchModifiers {
   let wearRateMult = 1;
   let cyberAttackMitigation = 0;
   let parallelResearchSlots = 1;
+  let inferenceVramMult = 1;
+  let multiModelOverheadMult = 1;
 
   for (const nodeId of state.research.unlockedNodeIds) {
     const node = getResearchNodeById(nodeId);
@@ -113,6 +119,11 @@ export function getResearchModifiers(state: GameState): ResearchModifiers {
             unlockedActions.push(effect.targetId);
           }
           break;
+        case 'unlock_dataset':
+          if (effect.targetId && !unlockedDatasets.includes(effect.targetId)) {
+            unlockedDatasets.push(effect.targetId);
+          }
+          break;
         case 'unlock_contract_tier':
           if (typeof effect.value === 'number') {
             maxContractTier = Math.max(maxContractTier, effect.value);
@@ -131,6 +142,16 @@ export function getResearchModifiers(state: GameState): ResearchModifiers {
         case 'training_vram_mult':
           if (typeof effect.value === 'number') {
             trainingVramMult *= effect.value;
+          }
+          break;
+        case 'inference_vram_mult':
+          if (typeof effect.value === 'number') {
+            inferenceVramMult *= effect.value;
+          }
+          break;
+        case 'multi_model_overhead_mult':
+          if (typeof effect.value === 'number') {
+            multiModelOverheadMult *= effect.value;
           }
           break;
         case 'training_speed_mult':
@@ -224,6 +245,9 @@ export function getResearchModifiers(state: GameState): ResearchModifiers {
     wearRateMult: roundTo(wearRateMult, 4),
     cyberAttackMitigation: roundTo(cyberAttackMitigation, 4),
     parallelResearchSlots,
+    inferenceVramMult: roundTo(inferenceVramMult, 4),
+    multiModelOverheadMult: roundTo(multiModelOverheadMult, 4),
+    unlockedDatasets,
     syntheticDatasetUnlocked: unlockedActions.includes('GENERATE_SYNTHETIC_DATASET'),
     batchAssemblyUnlocked: unlockedActions.includes('ENQUEUE_AUTO_BUILD'),
     cyberSocUnlocked: cyberAttackMitigation > 0,
@@ -266,6 +290,20 @@ export function isModelSizeUnlockedByResearch(state: GameState, size: AIModelSiz
 
 export function isContractTierUnlockedByResearch(state: GameState, tier: number): boolean {
   return tier <= getResearchModifiers(state).maxContractTier;
+}
+
+export function isDatasetUnlockedByResearch(state: GameState, datasetId: string): boolean {
+  const dataset = getDatasetById(datasetId);
+  if (dataset?.requiresResearchId && !hasResearch(state, dataset.requiresResearchId)) {
+    return false;
+  }
+
+  for (const node of RESEARCH_NODES) {
+    if (node.effects.some((e) => e.kind === 'unlock_dataset' && e.targetId === datasetId)) {
+      return hasResearch(state, node.id);
+    }
+  }
+  return true;
 }
 
 export function startResearch(state: GameState, nodeId: string): ActionResult {

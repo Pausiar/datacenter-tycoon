@@ -22,6 +22,7 @@ import {
   formatVramGb,
   t,
 } from '@/i18n';
+import { getModelInferenceVramGb } from '@/sim/availability';
 import {
   COMPONENT_SLOTS,
   type ComponentSlot,
@@ -31,9 +32,13 @@ import {
 import { useGameEngines, useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
 import {
+  availabilitySortRank,
   buildClusterGroupsPreview,
+  formatAvailabilityReason,
+  getPublishedModels,
   getRackUsedUnitsPreview,
   getServerResaleValueEur,
+  getShopPartAvailability,
   isFloorStandRack,
 } from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
@@ -82,24 +87,43 @@ function getMountedPartChips(server: ServerInstance): Array<{
   return chips;
 }
 
+function rebalanceWeights(
+  assignments: Array<{ modelId: string; weightPct: number }>,
+): Array<{ modelId: string; weightPct: number }> {
+  if (assignments.length === 0) return [];
+  const even = Math.floor(100 / assignments.length);
+  let remaining = 100 - even * assignments.length;
+  return assignments.map((item) => {
+    const extra = remaining > 0 ? 1 : 0;
+    remaining -= extra;
+    return { modelId: item.modelId, weightPct: even + extra };
+  });
+}
+
 export function HardwarePanel() {
   const game = useGameStore((s) => s.game);
   const closeModal = useGameStore((s) => s.closeModal);
   const openServerAssembly = useGameStore((s) => s.openServerAssembly);
   const openEditServerModal = useGameStore((s) => s.openEditServerModal);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
+  const startCloningRack = useGameStore((s) => s.startCloningRack);
   const engines = useGameEngines();
 
   const [tab, setTab] = useState<HardwareTab>('servers');
   const [shopSlot, setShopSlot] = useState<ComponentSlot | 'all'>('gpu');
+  const [hideUnavailableShop, setHideUnavailableShop] = useState(false);
   const [moveTargets, setMoveTargets] = useState<Record<string, string>>({});
   const [confirmDisassembleId, setConfirmDisassembleId] = useState<string | null>(null);
   const [confirmSellId, setConfirmSellId] = useState<string | null>(null);
+  const [addModelPick, setAddModelPick] = useState<Record<string, string>>({});
+  const [rackAssignPick, setRackAssignPick] = useState<Record<string, string>>({});
 
   const clusters = useMemo(
     () => engines.cluster?.buildClusterGroups(game) ?? buildClusterGroupsPreview(game),
     [engines.cluster, game],
   );
+
+  const publishedModels = useMemo(() => getPublishedModels(game), [game]);
 
   const inventoryItems = useMemo(() => {
     return Object.entries(game.inventory)
@@ -109,9 +133,25 @@ export function HardwarePanel() {
   }, [game.inventory]);
 
   const shopItems = useMemo(() => {
-    if (shopSlot === 'all') return HARDWARE_COMPONENTS;
-    return HARDWARE_COMPONENTS.filter((c) => c.slot === shopSlot);
-  }, [shopSlot]);
+    const base = shopSlot === 'all' ? HARDWARE_COMPONENTS : HARDWARE_COMPONENTS.filter((c) => c.slot === shopSlot);
+    const ranked = base.map((part) => ({
+      part,
+      availability: getShopPartAvailability(game, part),
+    }));
+    ranked.sort(
+      (a, b) =>
+        availabilitySortRank(a.availability.status) - availabilitySortRank(b.availability.status),
+    );
+    if (!hideUnavailableShop) return ranked;
+    return ranked.filter((item) => item.availability.status !== 'disabled');
+  }, [shopSlot, game, hideUnavailableShop]);
+
+  const racksWithServers = useMemo(() => {
+    return game.racks.map((rack) => ({
+      rack,
+      servers: game.servers.filter((s) => s.rackId === rack.id),
+    }));
+  }, [game.racks, game.servers]);
 
   const tabs: Array<{ id: HardwareTab; label: string }> = [
     { id: 'servers', label: `${t('hardware.tab.servers', undefined, game.locale)} (${game.servers.length})` },
@@ -122,11 +162,12 @@ export function HardwarePanel() {
   ];
 
   const handleWorkloadChange = (serverId: string, workload: ServerWorkload) => {
+    const server = game.servers.find((s) => s.id === serverId);
     let projectId: string | null = null;
     if (workload === 'training') {
       projectId = game.models.find((m) => m.status === 'training')?.id ?? null;
     } else if (workload === 'inference') {
-      projectId = game.models.find((m) => m.status === 'published')?.id ?? null;
+      projectId = server?.inferenceAssignments[0]?.modelId ?? server?.assignedProjectId ?? null;
     }
     dispatchAction({
       type: 'ASSIGN_SERVER_WORKLOAD',
@@ -134,6 +175,25 @@ export function HardwarePanel() {
       workload,
       projectId,
     });
+  };
+
+  const dispatchAssignments = (
+    server: ServerInstance,
+    assignments: Array<{ modelId: string; weightPct: number }>,
+  ) => {
+    dispatchAction({
+      type: 'SET_SERVER_INFERENCE_ASSIGNMENTS',
+      serverId: server.id,
+      assignments,
+    });
+  };
+
+  const usedInferenceVram = (server: ServerInstance): number => {
+    return (server.inferenceAssignments ?? []).reduce((sum, assignment) => {
+      const model = game.models.find((m) => m.id === assignment.modelId);
+      if (!model) return sum + assignment.vramGb;
+      return sum + getModelInferenceVramGb(game, model.size);
+    }, 0);
   };
 
   return (
@@ -154,7 +214,6 @@ export function HardwarePanel() {
         </button>
       }
     >
-      {/* Tabs */}
       <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-dc-border bg-dc-bg/75 p-1">
         {tabs.map((item) => (
           <button
@@ -172,9 +231,88 @@ export function HardwarePanel() {
         ))}
       </div>
 
-      {/* SERVERS */}
       {tab === 'servers' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {game.racks.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+              {racksWithServers.map(({ rack, servers }) => {
+                const used =
+                  engines.cluster?.getRackUsedUnits(game, rack.id) ??
+                  getRackUsedUnitsPreview(game, rack.id);
+                const pick = rackAssignPick[rack.id] ?? '';
+                return (
+                  <div
+                    key={rack.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dc-border bg-dc-bg/70 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-dc-text">
+                        {isFloorStandRack(rack)
+                          ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${rack.label})`
+                          : rack.label}
+                      </div>
+                      <div className="font-mono text-[10px] text-dc-muted">
+                        {used}/{rack.capacityU}U · {servers.length}{' '}
+                        {t('hardware.tab.servers', undefined, game.locale).toLowerCase()} ·{' '}
+                        {t(getFacilityDefById(rack.facilityId).nameKey, undefined, game.locale)}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <select
+                        value={pick}
+                        onChange={(e) =>
+                          setRackAssignPick((prev) => ({ ...prev, [rack.id]: e.target.value }))
+                        }
+                        className="max-w-[160px] rounded-md border border-dc-border bg-dc-surface px-2 py-1 text-[10px] text-dc-text outline-none focus:border-dc-compute"
+                      >
+                        <option value="">{t('inference.selectModel', undefined, game.locale)}</option>
+                        {publishedModels.map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!pick || servers.length === 0}
+                        onClick={() => {
+                          const model = publishedModels.find((m) => m.id === pick);
+                          if (!model) return;
+                          const needed = getModelInferenceVramGb(game, model.size);
+                          const ids = servers
+                            .filter((s) => s.stats.vramGb >= needed)
+                            .map((s) => s.id);
+                          if (ids.length === 0) return;
+                          dispatchAction({
+                            type: 'BATCH_SET_SERVER_WORKLOAD',
+                            serverIds: ids,
+                            workload: 'inference',
+                            projectId: model.id,
+                          });
+                          for (const server of servers) {
+                            if (server.stats.vramGb < needed) continue;
+                            dispatchAssignments(server, [{ modelId: model.id, weightPct: 100 }]);
+                          }
+                        }}
+                        className="rounded-md border border-dc-compute/50 bg-dc-compute/15 px-2 py-1 text-[10px] font-medium text-dc-compute hover:bg-dc-compute/25 disabled:opacity-40"
+                      >
+                        {t('inference.batchAssign', undefined, game.locale)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startCloningRack(rack.id)}
+                        className="flex items-center gap-1 rounded-md border border-dc-ai/50 bg-dc-ai/15 px-2 py-1 text-[10px] font-medium text-dc-ai hover:bg-dc-ai/25"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>{t('hardware.cloneRack', undefined, game.locale)}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {game.servers.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-dc-border bg-dc-bg/40 p-10 text-center">
               <Server className="h-8 w-8 text-dc-muted" />
@@ -237,6 +375,15 @@ export function HardwarePanel() {
                 const isConfirmingDisassemble = confirmDisassembleId === server.id;
                 const isConfirmingSell = confirmSellId === server.id;
                 const partChips = getMountedPartChips(server);
+                const assignments = server.inferenceAssignments ?? [];
+                const usedVram = usedInferenceVram(server);
+                const freeVram = Math.max(0, server.stats.vramGb - usedVram);
+                const assignedIds = new Set(assignments.map((a) => a.modelId));
+                const addableModels = publishedModels.filter((model) => {
+                  if (assignedIds.has(model.id)) return false;
+                  return getModelInferenceVramGb(game, model.size) <= freeVram;
+                });
+                const pickedModelId = addModelPick[server.id] ?? '';
 
                 return (
                   <div
@@ -291,7 +438,6 @@ export function HardwarePanel() {
                       </div>
                     </div>
 
-                    {/* Installed parts quick-strip chips */}
                     {partChips.length > 0 && (
                       <div className="mt-3 space-y-1">
                         <span className="block text-[9px] uppercase tracking-wide text-dc-muted">
@@ -345,7 +491,6 @@ export function HardwarePanel() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                      {/* Workload toggle */}
                       <div className="flex items-center gap-0.5 rounded-lg border border-dc-border bg-dc-surface p-0.5">
                         {(['idle', 'training', 'inference'] as ServerWorkload[]).map((wl) => {
                           const active = server.workload === wl;
@@ -395,7 +540,99 @@ export function HardwarePanel() {
                       </div>
                     </div>
 
-                    {/* Move to rack / auto floor */}
+                    <div className="mt-3 space-y-2 rounded-lg border border-dc-border/70 bg-dc-surface/60 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-semibold text-dc-text">
+                          {t('hardware.multiModelSlots', undefined, game.locale)}
+                        </span>
+                        <span className="font-mono text-[10px] text-dc-ai">
+                          {t('inference.freeVram', { vram: Math.round(freeVram) }, game.locale)}
+                        </span>
+                      </div>
+                      <StatBar
+                        label={t('ai.inferenceVram', { vram: Math.round(usedVram) }, game.locale)}
+                        valueText={`${Math.round(usedVram)} / ${server.stats.vramGb} GB`}
+                        percent={server.stats.vramGb > 0 ? (usedVram / server.stats.vramGb) * 100 : 0}
+                        colorClass={usedVram > server.stats.vramGb ? 'bg-dc-danger' : 'bg-dc-ai'}
+                        heightClass="h-1.5"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {assignments.map((assignment) => {
+                          const model = game.models.find((m) => m.id === assignment.modelId);
+                          const vram = model
+                            ? getModelInferenceVramGb(game, model.size)
+                            : assignment.vramGb;
+                          return (
+                            <div
+                              key={assignment.modelId}
+                              className="inline-flex items-center gap-1 rounded border border-dc-compute/40 bg-dc-compute/10 px-1.5 py-0.5 font-mono text-[10px] text-dc-text"
+                            >
+                              <span className="max-w-[120px] truncate">
+                                {model?.name ?? assignment.modelId}
+                              </span>
+                              <span className="text-dc-muted">
+                                {t('inference.weightPct', { pct: assignment.weightPct }, game.locale)}
+                              </span>
+                              <span className="text-dc-ai">{vram} GB</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  dispatchAssignments(
+                                    server,
+                                    rebalanceWeights(
+                                      assignments
+                                        .filter((a) => a.modelId !== assignment.modelId)
+                                        .map((a) => ({ modelId: a.modelId, weightPct: a.weightPct })),
+                                    ),
+                                  )
+                                }
+                                className="text-dc-muted hover:text-dc-danger"
+                              >
+                                <X className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={pickedModelId}
+                          onChange={(e) =>
+                            setAddModelPick((prev) => ({ ...prev, [server.id]: e.target.value }))
+                          }
+                          className="min-w-0 flex-1 rounded-md border border-dc-border bg-dc-bg px-2 py-1 text-[10px] text-dc-text outline-none focus:border-dc-compute"
+                        >
+                          <option value="">{t('inference.selectModel', undefined, game.locale)}</option>
+                          {addableModels.map((model) => (
+                            <option key={model.id} value={model.id}>
+                              {model.name} · {getModelInferenceVramGb(game, model.size)} GB
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!pickedModelId}
+                          onClick={() => {
+                            if (!pickedModelId) return;
+                            dispatchAssignments(
+                              server,
+                              rebalanceWeights([
+                                ...assignments.map((a) => ({
+                                  modelId: a.modelId,
+                                  weightPct: a.weightPct,
+                                })),
+                                { modelId: pickedModelId, weightPct: 0 },
+                              ]),
+                            );
+                            setAddModelPick((prev) => ({ ...prev, [server.id]: '' }));
+                          }}
+                          className="rounded-md border border-dc-ai/50 bg-dc-ai/15 px-2 py-1 text-[10px] font-medium text-dc-ai hover:bg-dc-ai/25 disabled:opacity-40"
+                        >
+                          {t('inference.addModel', undefined, game.locale)}
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-dc-border/60 pt-2.5">
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         <select
@@ -454,7 +691,6 @@ export function HardwarePanel() {
                       </div>
                     </div>
 
-                    {/* Clear Edit / Disassemble (100%) / Sell PC (+€) row */}
                     <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
                       {!isConfirmingDisassemble ? (
                         <button
@@ -551,10 +787,9 @@ export function HardwarePanel() {
         </div>
       )}
 
-      {/* SHOP */}
       {tab === 'shop' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setShopSlot('all')}
@@ -580,16 +815,28 @@ export function HardwarePanel() {
                 {t(`slot.${slot}`, undefined, game.locale).replace(/^\d+\.\s*/, '')}
               </button>
             ))}
+            <label className="ml-auto flex items-center gap-1 text-[10px] text-dc-muted">
+              <input
+                type="checkbox"
+                checked={hideUnavailableShop}
+                onChange={(e) => setHideUnavailableShop(e.target.checked)}
+                className="rounded border-dc-border bg-dc-bg accent-dc-compute"
+              />
+              {t('availability.hideUnavailable', undefined, game.locale)}
+            </label>
           </div>
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {shopItems.map((part) => {
-              const stock = game.inventory[part.id] ?? 0;
-              const affordable = game.economy.balanceEur >= part.priceEur;
+            {shopItems.map(({ part, availability }) => {
+              const disabled = availability.status === 'disabled';
               return (
                 <div
                   key={part.id}
-                  className="flex flex-col justify-between rounded-xl border border-dc-border bg-dc-bg/70 p-3"
+                  className={`flex flex-col justify-between rounded-xl border p-3 ${
+                    disabled
+                      ? 'border-dc-border/50 bg-dc-bg/40 opacity-50 grayscale-[40%]'
+                      : 'border-dc-border bg-dc-bg/70'
+                  }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -615,19 +862,35 @@ export function HardwarePanel() {
                       {part.bandwidthGbps && <span>{part.bandwidthGbps}G</span>}
                       {part.loadWatts > 0 && <span className="text-dc-energy">{part.loadWatts}W</span>}
                     </div>
+                    {availability.reasons.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {availability.reasons.map((reason, idx) => (
+                          <span
+                            key={`${reason.code}_${idx}`}
+                            className="rounded border border-dc-danger/40 bg-dc-danger/10 px-1.5 py-0.5 font-mono text-[10px] text-dc-danger"
+                          >
+                            {formatAvailabilityReason(reason, game.locale)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="mt-3 flex items-center justify-between gap-2 border-t border-dc-border/60 pt-2.5">
                     <div className="font-mono">
                       <span className="block text-xs font-semibold text-dc-money">
-                        {formatCurrencyEUR(part.priceEur, game.locale)}
+                        {t(
+                          'hardware.shopEffectivePrice',
+                          { eur: formatCurrencyEUR(availability.effectivePriceEur, game.locale) },
+                          game.locale,
+                        )}
                       </span>
                       <span className="text-[10px] text-dc-muted">
-                        {t('common.stock', { count: stock }, game.locale)}
+                        {t('common.stock', { count: availability.ownedQty }, game.locale)}
                       </span>
                     </div>
                     <button
                       type="button"
-                      disabled={!affordable}
+                      disabled={disabled}
                       onClick={() =>
                         dispatchAction({ type: 'BUY_COMPONENT', componentId: part.id, quantity: 1 })
                       }
@@ -644,7 +907,6 @@ export function HardwarePanel() {
         </div>
       )}
 
-      {/* INVENTORY */}
       {tab === 'inventory' && (
         <div>
           {inventoryItems.length === 0 ? (
@@ -701,7 +963,6 @@ export function HardwarePanel() {
         </div>
       )}
 
-      {/* TEMPLATES */}
       {tab === 'templates' && (
         <div>
           {game.templates.length === 0 ? (
@@ -758,7 +1019,6 @@ export function HardwarePanel() {
         </div>
       )}
 
-      {/* CLUSTERS */}
       {tab === 'clusters' && (
         <div className="space-y-3">
           {clusters.length === 0 ? (
