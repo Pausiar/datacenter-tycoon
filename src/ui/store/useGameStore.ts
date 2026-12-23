@@ -76,6 +76,8 @@ export interface GameStoreState {
   editingServerId: string | null;
   tutorialOpen: boolean;
   inspectedEventId: string | null;
+  cloningRackId: string | null;
+  cloneCopyInference: boolean;
 }
 
 export interface GameStoreActions {
@@ -118,6 +120,9 @@ export interface GameStoreActions {
   selectEntity: (itemId: string | null, rackId: string | null) => void;
   exportSave: () => string;
   importSave: (rawJson: string) => { ok: true } | { ok: false; error: string };
+  startCloningRack: (rackId: string) => void;
+  cancelCloningRack: () => void;
+  setCloneCopyInference: (v: boolean) => void;
 }
 
 export type GameStore = GameStoreState & GameStoreActions;
@@ -348,6 +353,8 @@ export function createGameStore(
         editingServerId: null,
         tutorialOpen: false,
         inspectedEventId: null,
+        cloningRackId: null,
+        cloneCopyInference: false,
       });
     };
 
@@ -382,6 +389,8 @@ export function createGameStore(
       editingServerId: null,
       tutorialOpen: false,
       inspectedEventId: null,
+      cloningRackId: null,
+      cloneCopyInference: false,
 
       dispatchAction: runAction,
       dispatch: runAction,
@@ -633,6 +642,26 @@ export function createGameStore(
         }));
         return { ok: true };
       },
+
+      startCloningRack: (rackId) =>
+        set({
+          cloningRackId: rackId,
+          cloneCopyInference: false,
+          buildMode: true,
+          activeSection: 'build',
+          activeModal: 'none',
+          buildTool: 'place',
+          movingItemId: null,
+          selectedRackId: rackId,
+        }),
+
+      cancelCloningRack: () =>
+        set({
+          cloningRackId: null,
+          cloneCopyInference: false,
+        }),
+
+      setCloneCopyInference: (v) => set({ cloneCopyInference: v }),
     };
   });
 }

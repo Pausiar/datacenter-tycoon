@@ -58,6 +58,28 @@ export function createIdleTelemetry(
     upsBackupKw: 0,
     upsAutonomyHours: 0,
     powerOutageActive: false,
+    fiberUtilizationPct: 0,
+    fiberThrottled: false,
+  };
+}
+
+export function createFacilityInstanceFromDef(
+  facilityId: FacilityId,
+): FacilityInstance {
+  const def = getFacilityDefById(facilityId);
+  return {
+    id: facilityId,
+    unlocked: false,
+    purchasedAtDay: null,
+    maxPowerKw: def.baseMaxPowerKw,
+    appliedUpgradeIds: [],
+    gridItems: [],
+    telemetry: createIdleTelemetry(
+      def.basePue,
+      def.passiveCoolingKw,
+      def.baseOverheadKw,
+      def.ambientTempC,
+    ),
   };
 }
 
@@ -202,6 +224,8 @@ export function createInitialGameState(
 
   const garageDef = getFacilityDefById('garage');
   const naveDef = getFacilityDefById('nave-b1');
+  const metroDc = createFacilityInstanceFromDef('metro-dc');
+  const campusHq = createFacilityInstanceFromDef('campus-hq');
 
   const starterRack: RackInstance = {
     id: 'rack_1',
@@ -349,6 +373,8 @@ export function createInitialGameState(
       ),
     },
     'office-c': officeC.facility,
+    'metro-dc': metroDc,
+    'campus-hq': campusHq,
   };
 
   const rivals: RivalState[] = RIVAL_DEFINITIONS.map((def) => {
@@ -513,6 +539,8 @@ export function createInitialGameState(
       secondFacilityUnlocked: false,
       thirdFacilityUnlocked: false,
       tutorialCompleted: false,
+      metroDcUnlocked: false,
+      campusHqUnlocked: false,
     },
   };
 }

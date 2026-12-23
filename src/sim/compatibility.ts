@@ -377,7 +377,16 @@ export function evaluateServerBuild(spec: ServerBuildSpec): CompatibilityResult 
       slot: 'cooling',
     });
   } else {
-    if (
+    const needsLiquid =
+      chassis?.requiresLiquidCooling === true || gpu?.requiresLiquidCooling === true;
+    const coolingKind = cooling.coolingKind ?? 'air';
+    if (needsLiquid && coolingKind !== 'liquid' && coolingKind !== 'immersion') {
+      issues.push({
+        code: 'compat.requiresLiquidCooling',
+        severity: 'error',
+        slot: 'cooling',
+      });
+    } else if (
       chassis?.formFactor &&
       cooling.supportedFormFactors &&
       !cooling.supportedFormFactors.includes(chassis.formFactor)
@@ -415,6 +424,32 @@ export function evaluateServerBuild(spec: ServerBuildSpec): CompatibilityResult 
 
   const valid = issues.every((issue) => issue.severity !== 'error');
   return { valid, issues, stats };
+}
+
+export interface ServerSoftWarning {
+  code: 'ramBelowHalfVram' | 'lowNicForMultiNode' | 'lowStorageForDataset';
+  params?: Record<string, string | number>;
+}
+
+export function evaluateServerSoftWarnings(
+  spec: ServerBuildSpec,
+  stats: ServerComputedStats,
+): ServerSoftWarning[] {
+  const warnings: ServerSoftWarning[] = [];
+  if (stats.vramGb > 0 && stats.ramGb < stats.vramGb * 0.5) {
+    warnings.push({
+      code: 'ramBelowHalfVram',
+      params: { ramGb: stats.ramGb, vramGb: stats.vramGb },
+    });
+  }
+  const gpuCount = spec.gpuId ? Math.max(0, Math.floor(spec.gpuCount)) : 0;
+  if (gpuCount >= 2 && stats.networkGbps < 10) {
+    warnings.push({
+      code: 'lowNicForMultiNode',
+      params: { networkGbps: stats.networkGbps, gpuCount },
+    });
+  }
+  return warnings;
 }
 
 export function cloneBuildSpec(spec: ServerBuildSpec): ServerBuildSpec {
@@ -472,6 +507,7 @@ export function createServerInstanceRecord(params: {
     stats: { ...params.stats },
     workload: 'idle',
     assignedProjectId: null,
+    inferenceAssignments: [],
     wear: 0,
     status: 'ok',
     createdAtDay: params.createdAtDay,
