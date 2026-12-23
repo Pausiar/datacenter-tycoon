@@ -20,7 +20,13 @@ export type FloorTileKey =
   | 'ind_vent'
   | 'corp_a'
   | 'corp_b'
-  | 'corp_vent';
+  | 'corp_vent'
+  | 'colo_a'
+  | 'colo_b'
+  | 'colo_vent'
+  | 'hyper_a'
+  | 'hyper_b'
+  | 'hyper_vent';
 
 export type PropSpriteKey =
   | 'shelf_boxes'
@@ -207,6 +213,11 @@ export function getPlaceableSpriteDimensions(
       const height = TILE_H + 88 + 42;
       return { width, height, anchorX: Math.round(width / 2), anchorY: height - TILE_H - 10 };
     }
+    case 'rack_48u_hd': {
+      const width = TILE_W + 30;
+      const height = TILE_H + 96 + 44;
+      return { width, height, anchorX: Math.round(width / 2), anchorY: height - TILE_H - 10 };
+    }
     case 'ups_basic': {
       const width = TILE_W + 20;
       const height = TILE_H + 38 + 32;
@@ -230,6 +241,28 @@ export function getPlaceableSpriteDimensions(
         height,
         anchorX: hTiles * HALF_TILE_W + 16,
         anchorY: height - (wTiles + hTiles) * HALF_TILE_H - 12,
+      };
+    }
+    case 'cdu_cooling_unit': {
+      const sq = 2;
+      const width = (sq + sq) * HALF_TILE_W + 36;
+      const height = (sq + sq) * HALF_TILE_H + 118;
+      return {
+        width,
+        height,
+        anchorX: sq * HALF_TILE_W + 18,
+        anchorY: height - (sq + sq) * HALF_TILE_H - 12,
+      };
+    }
+    case 'ups_megawatt_bank': {
+      const sq = 2;
+      const width = (sq + sq) * HALF_TILE_W + 34;
+      const height = (sq + sq) * HALF_TILE_H + 112;
+      return {
+        width,
+        height,
+        anchorX: sq * HALF_TILE_W + 17,
+        anchorY: height - (sq + sq) * HALF_TILE_H - 12,
       };
     }
     case 'chiller_compact': {
@@ -403,6 +436,8 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
 
   const isGarage = key.startsWith('garage');
   const isCorp = key.startsWith('corp');
+  const isColo = key.startsWith('colo');
+  const isHyper = key.startsWith('hyper');
   const slabDepth = 6;
 
   let top: string = PALETTE.garageFloor;
@@ -433,6 +468,30 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
     top = SHADES.corpFloorVent;
     seam = SHADES.corpFloorSeam;
   }
+  if (key === 'colo_a') {
+    top = SHADES.coloFloorA;
+    seam = SHADES.coloFloorSeam;
+  }
+  if (key === 'colo_b') {
+    top = SHADES.coloFloorB;
+    seam = SHADES.coloFloorSeam;
+  }
+  if (key === 'colo_vent') {
+    top = SHADES.coloFloorVent;
+    seam = SHADES.coloFloorSeam;
+  }
+  if (key === 'hyper_a') {
+    top = SHADES.hyperFloorA;
+    seam = SHADES.hyperFloorSeam;
+  }
+  if (key === 'hyper_b') {
+    top = SHADES.hyperFloorB;
+    seam = SHADES.hyperFloorSeam;
+  }
+  if (key === 'hyper_vent') {
+    top = SHADES.hyperFloorVent;
+    seam = SHADES.hyperFloorSeam;
+  }
 
   // Thin concrete/raised-floor edge skirt
   const left = isoPt(ox, oy, 0, 1, 0);
@@ -443,12 +502,12 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
   fillPoly(
     ctx,
     [left, bottom, { x: bottom.x, y: bottom.y + slabDepth }, { x: left.x, y: left.y + slabDepth }],
-    isGarage ? '#46434D' : isCorp ? '#111827' : '#141B29',
+    isGarage ? '#46434D' : isHyper ? '#9BB0C4' : isColo ? '#121C2E' : isCorp ? '#111827' : '#141B29',
   );
   fillPoly(
     ctx,
     [bottom, right, { x: right.x, y: right.y + slabDepth }, { x: bottom.x, y: bottom.y + slabDepth }],
-    isGarage ? '#3A3740' : isCorp ? '#0B101B' : '#0F1521',
+    isGarage ? '#3A3740' : isHyper ? '#8AA0B4' : isColo ? '#0C1422' : isCorp ? '#0B101B' : '#0F1521',
   );
 
   // Main diamond face
@@ -485,16 +544,29 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
     }
   } else {
     // Technical raised floor corner pedestals
-    const isVent = key === 'ind_vent' || key === 'corp_vent';
-    const accent = isCorp ? SHADES.corpAccent : PALETTE.compute;
-    const innerColor = hexToRgba(accent, isVent ? 0.14 : isCorp ? 0.04 : 0.05);
+    const isVent = key === 'ind_vent' || key === 'corp_vent' || key === 'colo_vent' || key === 'hyper_vent';
+    const accent = isHyper
+      ? SHADES.hyperAccent
+      : isColo
+        ? SHADES.coloAccent
+        : isCorp
+          ? SHADES.corpAccent
+          : PALETTE.compute;
+    const innerColor = hexToRgba(accent, isVent ? 0.16 : isHyper ? 0.06 : isColo || isCorp ? 0.045 : 0.05);
     const iPts = [
       isoPt(ox, oy, 0.14, 0.14, 0),
       isoPt(ox, oy, 0.86, 0.14, 0),
       isoPt(ox, oy, 0.86, 0.86, 0),
       isoPt(ox, oy, 0.14, 0.86, 0),
     ];
-    fillPoly(ctx, iPts, innerColor, hexToRgba(isCorp ? SHADES.corpFloorSpec : SHADES.indFloorSpec, 0.45), 1);
+    const spec = isHyper
+      ? SHADES.hyperFloorSpec
+      : isColo
+        ? SHADES.coloFloorSpec
+        : isCorp
+          ? SHADES.corpFloorSpec
+          : SHADES.indFloorSpec;
+    fillPoly(ctx, iPts, innerColor, hexToRgba(spec, 0.45), 1);
 
     if (isVent) {
       // Cold-aisle perforated vent slots
@@ -509,7 +581,7 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
         ctx.stroke();
       }
       // Subtle cold airflow tint
-      ctx.fillStyle = hexToRgba(PALETTE.pipeCold, isCorp ? 0.11 : 0.08);
+      ctx.fillStyle = hexToRgba(PALETTE.pipeCold, isHyper ? 0.16 : isColo || isCorp ? 0.12 : 0.08);
       ctx.beginPath();
       ctx.moveTo(iPts[0].x, iPts[0].y);
       ctx.lineTo(iPts[1].x, iPts[1].y);
@@ -521,9 +593,21 @@ function drawFloorTile(key: FloorTileKey): CachedSprite {
 
     // Subtle specular corner dot
     const corner = isoPt(ox, oy, 0.5, 0.5, 0);
-    ctx.fillStyle = hexToRgba(isCorp ? '#CBD5E1' : '#94A3B8', isCorp ? 0.18 : 0.15);
+    ctx.fillStyle = hexToRgba(isHyper ? '#FFFFFF' : isCorp || isColo ? '#CBD5E1' : '#94A3B8', isHyper ? 0.28 : isCorp || isColo ? 0.18 : 0.15);
     ctx.fillRect(corner.x, corner.y, 1, 1);
-    if (isCorp) {
+    if (isColo) {
+      // Cold-aisle LED pip along the raised-floor seam
+      const led = isoPt(ox, oy, 0.5, 0.08, 0);
+      ctx.fillStyle = hexToRgba(SHADES.coloLed, 0.55);
+      ctx.fillRect(led.x, led.y, 2, 1);
+    }
+    if (isHyper) {
+      // Chilled-water floor accent ticks
+      const chill = isoPt(ox, oy, 0.5, 0.5, 0);
+      ctx.fillStyle = hexToRgba(SHADES.hyperChill, 0.22);
+      ctx.fillRect(chill.x - 1, chill.y, 3, 1);
+    }
+    if (isCorp || isColo || isHyper) {
       // Tiny brushed steel leveling bolt dots on corners
       for (const [bx, by] of [
         [0.12, 0.12],
@@ -937,6 +1021,88 @@ function drawRack42u(rotation: GridRotation): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
+function drawRack48uHd(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isSE = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = isSE ? 'se' : 'sw';
+  const sideFace: 'sw' | 'se' = isSE ? 'sw' : 'se';
+
+  const heightPx = 96;
+  const cw = TILE_W + 30;
+  const ch = TILE_H + heightPx + 44;
+  const ox = Math.round(cw / 2);
+  const oy = ch - TILE_H - 10;
+  const { canvas, ctx } = createOffscreen(cw, ch);
+
+  drawIsoBox(ctx, ox, oy, 0.07, 0.07, 0.86, 0.86, 0, 5, '#0B1220', '#060910', '#020408');
+
+  drawIsoBox(
+    ctx,
+    ox,
+    oy,
+    0.07,
+    0.07,
+    0.86,
+    0.86,
+    5,
+    heightPx,
+    SHADES.rack48uTop,
+    SHADES.rack48uBody,
+    SHADES.rack48uSide,
+  );
+
+  drawIsoBox(ctx, ox, oy, 0.14, 0.14, 0.72, 0.72, heightPx, heightPx + 7, '#1E293B', '#0F172A', '#090D16');
+  for (const [fx, fy] of [
+    [0.34, 0.42],
+    [0.5, 0.5],
+    [0.66, 0.42],
+  ]) {
+    const fp = rotPt(fx, fy, 1, 1, rot);
+    const fan = isoPt(ox, oy, fp.x, fp.y, heightPx + 7);
+    ctx.fillStyle = '#04070E';
+    ctx.beginPath();
+    ctx.ellipse(fan.x, fan.y, 6.2, 3.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = hexToRgba(PALETTE.compute, 0.6);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  const bayTop = heightPx - 6;
+  const bayBot = 9;
+
+  if (!isRear) {
+    drawFacePoly(ctx, ox, oy, mainFace, 0.932, 0.14, 0.86, bayBot, bayTop, '#050910', '#334155', 1);
+    const bayRows = 14;
+    for (let i = 1; i < bayRows; i++) {
+      const z = bayBot + ((bayTop - bayBot) * i) / bayRows;
+      drawFaceLine(ctx, ox, oy, mainFace, 0.933, 0.16, z, 0.84, z, hexToRgba('#475569', 0.42), 1);
+    }
+    drawFaceLine(ctx, ox, oy, mainFace, 0.934, 0.16, bayBot, 0.16, bayTop, hexToRgba(PALETTE.compute, 0.62), 1.5);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.934, 0.84, bayBot, 0.84, bayTop, hexToRgba(PALETTE.ai, 0.55), 1.5);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.935, 0.12, heightPx - 2, 0.88, heightPx - 2, PALETTE.compute, 2.2);
+    const badge = facePt(ox, oy, mainFace, 0.936, 0.5, heightPx - 8);
+    ctx.fillStyle = hexToRgba(PALETTE.compute, 0.85);
+    ctx.fillRect(badge.x - 5, badge.y - 1, 10, 2);
+  } else {
+    drawFacePoly(ctx, ox, oy, mainFace, 0.932, 0.13, 0.87, bayBot, bayTop, '#0A101A', '#475569', 1);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.933, 0.5, bayBot, 0.5, bayTop, '#020617', 1.5);
+    for (let z = bayBot + 3; z < bayTop; z += 3.5) {
+      drawFaceLine(ctx, ox, oy, mainFace, 0.933, 0.17, z, 0.83, z, hexToRgba('#334155', 0.7), 1);
+    }
+    drawFaceLine(ctx, ox, oy, mainFace, 0.935, 0.22, 7, 0.22, bayTop - 2, PALETTE.energy, 2.2);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.935, 0.78, 7, 0.78, bayTop - 2, PALETTE.pipeCold, 2.2);
+    drawFaceLine(ctx, ox, oy, mainFace, 0.935, 0.12, heightPx - 2, 0.88, heightPx - 2, '#94A3B8', 2);
+  }
+
+  for (let z = 11; z < heightPx - 7; z += 4.5) {
+    drawFaceLine(ctx, ox, oy, sideFace, 0.931, 0.15, z, 0.85, z, hexToRgba('#000000', 0.62), 1);
+  }
+
+  return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
+}
+
 function drawUpsBasic(rotation: GridRotation): CachedSprite {
   const rot = normalizeRotation(rotation);
   const isSE = rot === 90 || rot === 270;
@@ -1117,6 +1283,95 @@ function drawUpsIndustrial(rotation: GridRotation): CachedSprite {
   return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
 }
 
+function drawUpsMegawattBank(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const isRear = rot === 180 || rot === 270;
+  const rotated = rot === 90 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
+  const w = 2;
+  const h = 2;
+  const cw = (w + h) * HALF_TILE_W + 34;
+  const ch = (w + h) * HALF_TILE_H + 112;
+  const ox = h * HALF_TILE_W + 17;
+  const oy = ch - (w + h) * HALF_TILE_H - 12;
+  const { canvas, ctx } = createOffscreen(cw, ch);
+
+  drawIsoBox(ctx, ox, oy, 0.05, 0.05, w - 0.1, h - 0.1, 0, 8, '#1F2937', '#111827', '#070B12');
+  ctx.setLineDash([6, 4]);
+  drawFaceLine(ctx, ox, oy, mainFace, 1.955, 0.1, 4, 1.9, 4, SHADES.hazardYellow, 2.6);
+  ctx.setLineDash([]);
+
+  const bodyH = 62;
+  drawIsoBox(
+    ctx,
+    ox,
+    oy,
+    0.08,
+    0.08,
+    w - 0.16,
+    h - 0.16,
+    8,
+    bodyH,
+    SHADES.upsMwTop,
+    SHADES.upsMwBody,
+    SHADES.upsMwSide,
+  );
+
+  drawFaceLine(ctx, ox, oy, mainFace, 1.925, 1.0, 12, 1.0, bodyH - 4, '#090D16', 1.6);
+
+  if (!isRear) {
+    for (const gu of [0.22, 1.18]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 1.926, gu, gu + 0.58, 18, 52, '#090D16', '#475569', 1);
+      for (let z = 22; z <= 48; z += 5) {
+        drawFaceLine(ctx, ox, oy, mainFace, 1.927, gu + 0.04, z, gu + 0.54, z, '#334155', 1);
+      }
+    }
+    for (const hu of [0.86, 1.14]) {
+      drawFaceLine(ctx, ox, oy, mainFace, 1.928, hu, 28, hu, 40, '#CBD5E1', 2);
+    }
+    const dTop = facePt(ox, oy, mainFace, 1.93, 1.0, 30);
+    const dBot = facePt(ox, oy, mainFace, 1.93, 1.0, 18);
+    const dL = facePt(ox, oy, mainFace, 1.93, 0.88, 24);
+    const dR = facePt(ox, oy, mainFace, 1.93, 1.12, 24);
+    fillPoly(ctx, [dTop, dR, dBot, dL], SHADES.hazardYellow, SHADES.hazardBlack, 1);
+  } else {
+    for (const gu of [0.18, 0.78, 1.38]) {
+      drawFacePoly(ctx, ox, oy, mainFace, 1.926, gu, gu + 0.42, 14, 52, '#0B1120', '#334155', 1);
+      for (let z = 18; z <= 48; z += 4) {
+        drawFaceLine(ctx, ox, oy, mainFace, 1.927, gu + 0.04, z, gu + 0.38, z, '#334155', 1);
+      }
+    }
+    drawFaceLine(ctx, ox, oy, mainFace, 1.929, 0.55, 8, 0.55, bodyH - 4, PALETTE.energy, 2.6);
+    drawFaceLine(ctx, ox, oy, mainFace, 1.929, 1.45, 8, 1.45, bodyH - 4, SHADES.upsCyan, 2.4);
+  }
+
+  drawIsoBox(ctx, ox, oy, 0.16, 0.16, w - 0.32, h - 0.32, bodyH, bodyH + 6, '#334155', '#1E293B', '#0F172A');
+  const busA = rotPt(0.22, 1.78, 2, 2, rot);
+  const busB = rotPt(1.78, 1.78, 2, 2, rot);
+  const bus1 = isoPt(ox, oy, busA.x, busA.y, bodyH + 2);
+  const bus2 = isoPt(ox, oy, busB.x, busB.y, bodyH + 2);
+  ctx.strokeStyle = isRear ? '#94A3B8' : PALETTE.energy;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(bus1.x, bus1.y);
+  ctx.lineTo(bus2.x, bus2.y);
+  ctx.stroke();
+
+  for (const offset of [0.28, 0.5, 1.5]) {
+    const r = rotPt(offset, 0.22, 2, 2, rot);
+    const c1 = isoPt(ox, oy, r.x, r.y, bodyH + 6);
+    const c2 = isoPt(ox, oy, r.x, r.y, bodyH + 16);
+    ctx.strokeStyle = '#64748B';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.stroke();
+  }
+
+  return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
+}
+
 function drawLiquidCoolingUnit(rotation: GridRotation): CachedSprite {
   const rot = normalizeRotation(rotation);
   const rotated = rot === 90 || rot === 270;
@@ -1216,6 +1471,96 @@ function drawLiquidCoolingUnit(rotation: GridRotation): CachedSprite {
   }
   const pA = rotPt(0.3, 0.5, 2, 1, rot);
   const pB = rotPt(1.7, 0.5, 2, 1, rot);
+  const pipeL = isoPt(ox, oy, pA.x, pA.y, bodyH + 11);
+  const pipeR = isoPt(ox, oy, pB.x, pB.y, bodyH + 11);
+  ctx.strokeStyle = SHADES.upsCyan;
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(pipeL.x, pipeL.y);
+  ctx.lineTo(pipeR.x, pipeR.y);
+  ctx.stroke();
+
+  return { canvas, width: cw, height: ch, anchorX: ox, anchorY: oy };
+}
+
+function drawCduCoolingUnit(rotation: GridRotation): CachedSprite {
+  const rot = normalizeRotation(rotation);
+  const rotated = rot === 90 || rot === 270;
+  const isRear = rot === 180 || rot === 270;
+  const mainFace: 'sw' | 'se' = rotated ? 'se' : 'sw';
+  const w = 2;
+  const h = 2;
+  const cw = (w + h) * HALF_TILE_W + 36;
+  const ch = (w + h) * HALF_TILE_H + 118;
+  const ox = h * HALF_TILE_W + 18;
+  const oy = ch - (w + h) * HALF_TILE_H - 12;
+  const { canvas, ctx } = createOffscreen(cw, ch);
+
+  drawIsoBox(ctx, ox, oy, 0.05, 0.05, w - 0.1, h - 0.1, 0, 8, '#64748B', '#334155', '#1E293B');
+
+  const bodyH = 64;
+  drawIsoBox(
+    ctx,
+    ox,
+    oy,
+    0.08,
+    0.08,
+    w - 0.16,
+    h - 0.16,
+    8,
+    bodyH,
+    SHADES.cduHallTop,
+    SHADES.cduHallBody,
+    SHADES.cduHallSide,
+  );
+
+  if (!isRear) {
+    drawFacePoly(ctx, ox, oy, mainFace, 1.925, 0.18, 1.82, 16, 56, '#0B1526', '#334155', 1.2);
+    for (let i = 0; i < 4; i++) {
+      const u = 0.38 + i * 0.34;
+      drawFaceLine(ctx, ox, oy, mainFace, 1.93, u, 18, u, 54, i === 3 ? '#FB923C' : SHADES.upsCyan, 3.4);
+      drawFaceLine(ctx, ox, oy, mainFace, 1.932, u, 18, u, 54, i === 3 ? '#FED7AA' : '#CFFAFE', 1);
+    }
+    const lcd = facePt(ox, oy, mainFace, 1.934, 1.55, 30);
+    ctx.fillStyle = '#083344';
+    ctx.fillRect(lcd.x - 2, lcd.y - 3, 14, 8);
+    ctx.fillStyle = SHADES.upsCyan;
+    ctx.fillRect(lcd.x, lcd.y - 1, 10, 2);
+    for (const gu of [0.42, 0.72]) {
+      const gCenter = facePt(ox, oy, mainFace, 1.934, gu, 46);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.beginPath();
+      ctx.arc(gCenter.x, gCenter.y, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  } else {
+    drawFacePoly(ctx, ox, oy, mainFace, 1.925, 0.16, 1.84, 14, 56, '#334155', '#1E293B', 1.2);
+    drawFaceLine(ctx, ox, oy, mainFace, 1.93, 0.22, 46, 1.78, 46, PALETTE.pipeCold, 4);
+    drawFaceLine(ctx, ox, oy, mainFace, 1.93, 0.22, 28, 1.78, 28, PALETTE.pipeHot, 4);
+    for (const vu of [0.48, 1.0, 1.52]) {
+      drawFaceLine(ctx, ox, oy, mainFace, 1.929, vu, 12, vu, 54, '#94A3B8', 2);
+      const val = facePt(ox, oy, mainFace, 1.934, vu, 36);
+      ctx.fillStyle = '#EAB308';
+      ctx.fillRect(val.x - 2, val.y - 2, 4, 4);
+    }
+  }
+
+  drawFaceLine(ctx, ox, oy, mainFace, 1.926, 0.12, bodyH - 2, 1.88, bodyH - 2, isRear ? '#94A3B8' : SHADES.upsCyan, 2.2);
+
+  const pumpPts = [rotPt(0.55, 0.7, 2, 2, rot), rotPt(1.45, 0.7, 2, 2, rot), rotPt(1.0, 1.35, 2, 2, rot)];
+  for (const pp of pumpPts) {
+    drawIsoBox(ctx, ox, oy, pp.x - 0.2, pp.y - 0.2, 0.4, 0.4, bodyH, bodyH + 8, '#334155', '#1E293B', '#0F172A');
+    const dome = isoPt(ox, oy, pp.x, pp.y, bodyH + 9);
+    ctx.fillStyle = '#0EA5E9';
+    ctx.beginPath();
+    ctx.ellipse(dome.x, dome.y, 6.5, 3.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const pA = rotPt(0.28, 0.7, 2, 2, rot);
+  const pB = rotPt(1.72, 0.7, 2, 2, rot);
   const pipeL = isoPt(ox, oy, pA.x, pA.y, bodyH + 11);
   const pipeR = isoPt(ox, oy, pB.x, pB.y, bodyH + 11);
   ctx.strokeStyle = SHADES.upsCyan;
@@ -2442,14 +2787,23 @@ export class SpriteCache {
       case 'rack_42u':
         sprite = drawRack42u(rot);
         break;
+      case 'rack_48u_hd':
+        sprite = drawRack48uHd(rot);
+        break;
       case 'ups_basic':
         sprite = drawUpsBasic(rot);
         break;
       case 'ups_industrial':
         sprite = drawUpsIndustrial(rot);
         break;
+      case 'ups_megawatt_bank':
+        sprite = drawUpsMegawattBank(rot);
+        break;
       case 'liquid_cooling_unit':
         sprite = drawLiquidCoolingUnit(rot);
+        break;
+      case 'cdu_cooling_unit':
+        sprite = drawCduCoolingUnit(rot);
         break;
       case 'wall_extractor':
         sprite = drawWallExtractor(rot);

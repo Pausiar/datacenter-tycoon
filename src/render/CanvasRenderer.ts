@@ -53,6 +53,24 @@ export interface ExtendedRenderFrameOptions extends RenderFrameOptions {
 const WALL_HEIGHT_GARAGE = 88;
 const WALL_HEIGHT_INDUSTRIAL = 96;
 const WALL_HEIGHT_CORPORATE = 102;
+const WALL_HEIGHT_COLOCATION = 108;
+const WALL_HEIGHT_HYPERSCALE = 114;
+
+function wallHeightForTheme(theme: FacilityDefinition['theme']): number {
+  switch (theme) {
+    case 'garage':
+      return WALL_HEIGHT_GARAGE;
+    case 'corporate':
+      return WALL_HEIGHT_CORPORATE;
+    case 'colocation':
+      return WALL_HEIGHT_COLOCATION;
+    case 'hyperscale':
+      return WALL_HEIGHT_HYPERSCALE;
+    default:
+      return WALL_HEIGHT_INDUSTRIAL;
+  }
+}
+
 
 function tracePoly(ctx: CanvasRenderingContext2D, pts: ScreenPoint[]): void {
   ctx.beginPath();
@@ -198,11 +216,7 @@ export class CanvasRenderer implements IsoRenderer {
     const theme = def.theme;
     const isGarage = theme === 'garage';
     const isCorp = theme === 'corporate';
-    const wallHeight = isGarage
-      ? WALL_HEIGHT_GARAGE
-      : isCorp
-        ? WALL_HEIGHT_CORPORATE
-        : WALL_HEIGHT_INDUSTRIAL;
+    const wallHeight = wallHeightForTheme(theme);
     const powerMode = Boolean(showPowerOverlay) || (overlayMode as string) === 'power';
     const thermalMode = overlayMode === 'thermal';
     const buildMode = overlayMode === 'build';
@@ -364,9 +378,11 @@ export class CanvasRenderer implements IsoRenderer {
       // Dynamic mounted servers & LEDs for racks/workbenches
       const rack = item.rackId ? rackById.get(item.rackId) : undefined;
       const rackServers = rack ? (serversByRack.get(rack.id) ?? []) : [];
+      const ledItem =
+        item.objectType === 'rack_48u_hd' ? { ...item, objectType: 'rack_42u' as const } : item;
       const { hasHotWarning, hasFault } = renderRackServersAndLeds(
         ctx,
-        item,
+        ledItem,
         rack,
         rackServers,
         anchor.x,
@@ -396,7 +412,9 @@ export class CanvasRenderer implements IsoRenderer {
       if (
         item.objectType === 'ups_basic' ||
         item.objectType === 'ups_industrial' ||
-        item.objectType === 'liquid_cooling_unit'
+        item.objectType === 'liquid_cooling_unit' ||
+        item.objectType === 'cdu_cooling_unit' ||
+        item.objectType === 'ups_megawatt_bank'
       ) {
         renderPlaceableAnimations(
           ctx,
@@ -413,15 +431,17 @@ export class CanvasRenderer implements IsoRenderer {
       const roomTemp = facility.telemetry.temperatureC;
       if (rack && rackServers.length > 0) {
         const heightOffset =
-          item.objectType === 'rack_42u'
-            ? 92
-            : item.objectType === 'rack_24u'
-              ? 70
-              : item.objectType === 'rack_12u'
-                ? 48
-                : item.objectType === 'floor_stand'
-                  ? 28
-                  : 42;
+          item.objectType === 'rack_48u_hd'
+            ? 100
+            : item.objectType === 'rack_42u'
+              ? 92
+              : item.objectType === 'rack_24u'
+                ? 70
+                : item.objectType === 'rack_12u'
+                  ? 48
+                  : item.objectType === 'floor_stand'
+                    ? 28
+                    : 42;
         if (hasFault) {
           renderThermalParticles(ctx, anchor.x, anchor.y, camera.zoom, timeMs, heightOffset, 'fault', idx);
           const badgePt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
@@ -467,7 +487,7 @@ export class CanvasRenderer implements IsoRenderer {
           const labelPt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
           powerBadges.push({
             x: labelPt.x,
-            y: labelPt.y - (item.objectType === 'rack_42u' ? 76 : 54) * camera.zoom,
+            y: labelPt.y - (item.objectType === 'rack_48u_hd' ? 84 : item.objectType === 'rack_42u' ? 76 : 54) * camera.zoom,
             text: watts >= 1000 ? `${(watts / 1000).toFixed(1)} kW` : `${Math.round(watts)} W`,
             color: facility.telemetry.powerOverloaded ? PALETTE.danger : PALETTE.energy,
           });
@@ -475,7 +495,8 @@ export class CanvasRenderer implements IsoRenderer {
           item.objectType === 'wall_extractor' ||
           item.objectType === 'split_ac' ||
           item.objectType === 'chiller_compact' ||
-          item.objectType === 'liquid_cooling_unit'
+          item.objectType === 'liquid_cooling_unit' ||
+          item.objectType === 'cdu_cooling_unit'
         ) {
           const pDef = getPlaceableById(item.objectType);
           const kw = (pDef?.powerDrawKw ?? 0) * facility.telemetry.hvacDutyCycle;
@@ -486,7 +507,11 @@ export class CanvasRenderer implements IsoRenderer {
             text: `${kw.toFixed(2)} kW`,
             color: PALETTE.pipeCold,
           });
-        } else if (item.objectType === 'ups_basic' || item.objectType === 'ups_industrial') {
+        } else if (
+          item.objectType === 'ups_basic' ||
+          item.objectType === 'ups_industrial' ||
+          item.objectType === 'ups_megawatt_bank'
+        ) {
           const pDef = getPlaceableById(item.objectType);
           const labelPt = tileToScreen(item.gridX + fp.w * 0.5 - 0.5, item.gridY + fp.h * 0.5 - 0.5, camera);
           powerBadges.push({
@@ -566,14 +591,20 @@ export class CanvasRenderer implements IsoRenderer {
 
   private getItemPickHeight(objectType: GridItem['objectType']): number {
     switch (objectType) {
+      case 'rack_48u_hd':
+        return 100;
       case 'rack_42u':
         return 92;
       case 'rack_24u':
         return 70;
       case 'office_glass':
         return 64;
+      case 'cdu_cooling_unit':
+        return 72;
       case 'liquid_cooling_unit':
         return 64;
+      case 'ups_megawatt_bank':
+        return 66;
       case 'electrical_panel':
       case 'split_ac':
       case 'wall_extractor':
@@ -621,6 +652,14 @@ export class CanvasRenderer implements IsoRenderer {
       grad.addColorStop(0, '#15233B');
       grad.addColorStop(0.58, '#0C1526');
       grad.addColorStop(1, '#060B15');
+    } else if (theme === 'colocation') {
+      grad.addColorStop(0, '#12243C');
+      grad.addColorStop(0.58, '#0B1628');
+      grad.addColorStop(1, '#060B14');
+    } else if (theme === 'hyperscale') {
+      grad.addColorStop(0, '#1A2A3C');
+      grad.addColorStop(0.58, '#101C2A');
+      grad.addColorStop(1, '#0A121C');
     } else {
       grad.addColorStop(0, '#121E36');
       grad.addColorStop(0.6, '#0D1426');
@@ -635,8 +674,12 @@ export class CanvasRenderer implements IsoRenderer {
         ? PALETTE.garageLamp
         : theme === 'corporate'
           ? SHADES.corpAccent
-          : PALETTE.compute;
-    ctx.fillStyle = hexToRgba(dotColor, theme === 'corporate' ? 0.05 : 0.06);
+          : theme === 'colocation'
+            ? SHADES.coloAccent
+            : theme === 'hyperscale'
+              ? SHADES.hyperAccent
+              : PALETTE.compute;
+    ctx.fillStyle = hexToRgba(dotColor, theme === 'corporate' || theme === 'hyperscale' ? 0.05 : 0.06);
     const step = 32;
     for (let y = 16; y < this.height; y += step) {
       for (let x = 16; x < this.width; x += step) {
@@ -654,13 +697,9 @@ export class CanvasRenderer implements IsoRenderer {
   ): void {
     const isGarage = def.theme === 'garage';
     const isCorp = def.theme === 'corporate';
-    const wallH = (
-      isGarage
-        ? WALL_HEIGHT_GARAGE
-        : isCorp
-          ? WALL_HEIGHT_CORPORATE
-          : WALL_HEIGHT_INDUSTRIAL
-    ) * camera.zoom;
+    const isColo = def.theme === 'colocation';
+    const isHyper = def.theme === 'hyperscale';
+    const wallH = wallHeightForTheme(def.theme) * camera.zoom;
     const thick = Math.max(4, Math.round(8 * camera.zoom));
 
     const nwTop = tileTopToScreen(0, 0, camera);
@@ -679,7 +718,11 @@ export class CanvasRenderer implements IsoRenderer {
       ? PALETTE.garageBrickDark
       : isCorp
         ? SHADES.corpWallDark
-        : SHADES.indWallDark;
+        : isColo
+          ? SHADES.coloWallDark
+          : isHyper
+            ? SHADES.hyperWallDark
+            : SHADES.indWallDark;
     ctx.fill();
     ctx.strokeStyle = SHADES.outline;
     ctx.lineWidth = 1.5;
@@ -697,14 +740,26 @@ export class CanvasRenderer implements IsoRenderer {
       ? PALETTE.garageBrickLight
       : isCorp
         ? SHADES.corpWallLight
-        : PALETTE.industrialWall;
+        : isColo
+          ? SHADES.coloWallLight
+          : isHyper
+            ? SHADES.hyperWallLight
+            : PALETTE.industrialWall;
     ctx.fill();
     ctx.strokeStyle = SHADES.outline;
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
     // Wall thickness cap along top edges
-    ctx.fillStyle = isGarage ? '#3A231C' : isCorp ? '#475569' : '#334155';
+    ctx.fillStyle = isGarage
+      ? '#3A231C'
+      : isCorp
+        ? '#475569'
+        : isColo
+          ? SHADES.coloTrim
+          : isHyper
+            ? '#B7C9DA'
+            : '#334155';
     tracePoly(ctx, [
       { x: swTop.x - thick, y: swTop.y - wallH - thick * 0.5 },
       { x: nwTop.x, y: nwTop.y - wallH - thick * 0.7 },
@@ -914,6 +969,246 @@ export class CanvasRenderer implements IsoRenderer {
         ctx.beginPath();
         ctx.arc(p.x, lampY + 26 * camera.zoom, 64 * camera.zoom, 0, Math.PI * 2);
         ctx.fill();
+      }
+    } else if (isColo) {
+      ctx.strokeStyle = hexToRgba(SHADES.coloWallSeam, 0.85);
+      ctx.lineWidth = Math.max(1, camera.zoom);
+      for (let i = 1; i < def.gridWidth; i++) {
+        const ptR = tileTopToScreen(i, 0, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptR.x, ptR.y - wallH);
+        ctx.lineTo(ptR.x, ptR.y);
+        ctx.stroke();
+      }
+      for (let j = 1; j < def.gridHeight; j++) {
+        const ptL = tileTopToScreen(0, j, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptL.x, ptL.y - wallH);
+        ctx.lineTo(ptL.x, ptL.y);
+        ctx.stroke();
+      }
+
+      const ribBot = wallH * 0.54;
+      const ribTop = wallH * 0.6;
+      ctx.fillStyle = hexToRgba(SHADES.coloLed, 0.28);
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+        { x: swTop.x, y: swTop.y - ribBot },
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribBot },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+      ]);
+      ctx.fill();
+
+      const trayY = wallH * 0.86;
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = Math.max(2, 4 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - trayY);
+      ctx.lineTo(nwTop.x, nwTop.y - trayY);
+      ctx.lineTo(neTop.x, neTop.y - trayY);
+      ctx.stroke();
+
+      const coldY = wallH * 0.76;
+      ctx.strokeStyle = SHADES.coloAccent;
+      ctx.lineWidth = Math.max(1.8, 3 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - coldY);
+      ctx.lineTo(nwTop.x, nwTop.y - coldY);
+      ctx.lineTo(neTop.x, neTop.y - coldY);
+      ctx.stroke();
+
+      const signPt = tileTopToScreen(def.gridWidth * 0.42, 0.02, camera);
+      const signY = signPt.y - wallH * 0.7;
+      ctx.save();
+      ctx.font = `bold ${Math.max(8, Math.round(10 * camera.zoom))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = hexToRgba('#0B1628', 0.88);
+      ctx.strokeStyle = hexToRgba(SHADES.coloAccent, 0.7);
+      ctx.lineWidth = 1;
+      const label = 'METRO DC · COLO';
+      const sw = ctx.measureText(label).width + 10 * camera.zoom;
+      const sh = 16 * camera.zoom;
+      ctx.beginPath();
+      ctx.roundRect(snapPixel(signPt.x - sw / 2), snapPixel(signY - sh / 2), snapPixel(sw), snapPixel(sh), 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = SHADES.coloLed;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, snapPixel(signPt.x), snapPixel(signY + 0.5));
+      ctx.restore();
+
+      for (const lx of [2.5, 6.5, 10.5, 14]) {
+        const p = tileTopToScreen(lx, 0, camera);
+        const ly = p.y - wallH * 0.93;
+        ctx.fillStyle = '#E0F2FE';
+        ctx.fillRect(
+          snapPixel(p.x - 22 * camera.zoom),
+          snapPixel(ly),
+          snapPixel(44 * camera.zoom),
+          Math.max(2, snapPixel(2.8 * camera.zoom)),
+        );
+        const wash = ctx.createRadialGradient(p.x, ly + 8 * camera.zoom, 2, p.x, ly + 28 * camera.zoom, 64 * camera.zoom);
+        wash.addColorStop(0, hexToRgba(SHADES.coloLed, 0.16));
+        wash.addColorStop(1, hexToRgba(SHADES.coloLed, 0));
+        ctx.fillStyle = wash;
+        ctx.beginPath();
+        ctx.arc(p.x, ly + 28 * camera.zoom, 64 * camera.zoom, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const dadoH = 10 * camera.zoom;
+      ctx.fillStyle = '#12243C';
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - dadoH },
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        nwTop,
+        swTop,
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        { x: neTop.x, y: neTop.y - dadoH },
+        neTop,
+        nwTop,
+      ]);
+      ctx.fill();
+
+      if (facility.telemetry.powerOverloaded) {
+        const pulse = 0.4 + 0.5 * Math.sin(timeMs * 0.01);
+        ctx.strokeStyle = hexToRgba(PALETTE.danger, pulse);
+        ctx.lineWidth = Math.max(3, 6 * camera.zoom);
+        ctx.beginPath();
+        ctx.moveTo(swTop.x, swTop.y - trayY);
+        ctx.lineTo(nwTop.x, nwTop.y - trayY);
+        ctx.lineTo(neTop.x, neTop.y - trayY);
+        ctx.stroke();
+      }
+    } else if (isHyper) {
+      ctx.strokeStyle = hexToRgba(SHADES.hyperWallSeam, 0.7);
+      ctx.lineWidth = Math.max(1, camera.zoom);
+      for (let i = 1; i < def.gridWidth; i++) {
+        const ptR = tileTopToScreen(i, 0, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptR.x, ptR.y - wallH);
+        ctx.lineTo(ptR.x, ptR.y);
+        ctx.stroke();
+      }
+      for (let j = 1; j < def.gridHeight; j++) {
+        const ptL = tileTopToScreen(0, j, camera);
+        ctx.beginPath();
+        ctx.moveTo(ptL.x, ptL.y - wallH);
+        ctx.lineTo(ptL.x, ptL.y);
+        ctx.stroke();
+      }
+
+      const ribBot = wallH * 0.52;
+      const ribTop = wallH * 0.58;
+      ctx.fillStyle = hexToRgba(SHADES.hyperAccent, 0.22);
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+        { x: swTop.x, y: swTop.y - ribBot },
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribTop },
+        { x: neTop.x, y: neTop.y - ribBot },
+        { x: nwTop.x, y: nwTop.y - ribBot },
+      ]);
+      ctx.fill();
+
+      const trayY = wallH * 0.88;
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = Math.max(2, 4 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - trayY);
+      ctx.lineTo(nwTop.x, nwTop.y - trayY);
+      ctx.lineTo(neTop.x, neTop.y - trayY);
+      ctx.stroke();
+
+      const chillY = wallH * 0.78;
+      ctx.strokeStyle = SHADES.hyperChill;
+      ctx.lineWidth = Math.max(2, 3.4 * camera.zoom);
+      ctx.beginPath();
+      ctx.moveTo(swTop.x, swTop.y - chillY);
+      ctx.lineTo(nwTop.x, nwTop.y - chillY);
+      ctx.lineTo(neTop.x, neTop.y - chillY);
+      ctx.stroke();
+
+      const signPt = tileTopToScreen(def.gridWidth * 0.4, 0.02, camera);
+      const signY = signPt.y - wallH * 0.7;
+      ctx.save();
+      ctx.font = `bold ${Math.max(8, Math.round(10 * camera.zoom))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillStyle = hexToRgba('#0F2740', 0.82);
+      ctx.strokeStyle = hexToRgba(SHADES.hyperAccent, 0.75);
+      ctx.lineWidth = 1;
+      const label = 'CAMPUS HQ · HYPERSCALE';
+      const sw = ctx.measureText(label).width + 10 * camera.zoom;
+      const sh = 16 * camera.zoom;
+      ctx.beginPath();
+      ctx.roundRect(snapPixel(signPt.x - sw / 2), snapPixel(signY - sh / 2), snapPixel(sw), snapPixel(sh), 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = SHADES.hyperChill;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, snapPixel(signPt.x), snapPixel(signY + 0.5));
+      ctx.restore();
+
+      for (const lx of [3, 7, 11, 15]) {
+        const p = tileTopToScreen(lx, 0, camera);
+        const ly = p.y - wallH * 0.94;
+        ctx.fillStyle = '#F8FAFC';
+        ctx.fillRect(
+          snapPixel(p.x - 24 * camera.zoom),
+          snapPixel(ly),
+          snapPixel(48 * camera.zoom),
+          Math.max(2, snapPixel(3 * camera.zoom)),
+        );
+        const wash = ctx.createRadialGradient(p.x, ly + 8 * camera.zoom, 2, p.x, ly + 30 * camera.zoom, 68 * camera.zoom);
+        wash.addColorStop(0, hexToRgba(SHADES.hyperAccent, 0.14));
+        wash.addColorStop(1, hexToRgba(SHADES.hyperAccent, 0));
+        ctx.fillStyle = wash;
+        ctx.beginPath();
+        ctx.arc(p.x, ly + 30 * camera.zoom, 68 * camera.zoom, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const dadoH = 12 * camera.zoom;
+      ctx.fillStyle = '#C5D6E8';
+      tracePoly(ctx, [
+        { x: swTop.x, y: swTop.y - dadoH },
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        nwTop,
+        swTop,
+      ]);
+      ctx.fill();
+      tracePoly(ctx, [
+        { x: nwTop.x, y: nwTop.y - dadoH },
+        { x: neTop.x, y: neTop.y - dadoH },
+        neTop,
+        nwTop,
+      ]);
+      ctx.fill();
+
+      if (facility.telemetry.powerOverloaded) {
+        const pulse = 0.4 + 0.5 * Math.sin(timeMs * 0.01);
+        ctx.strokeStyle = hexToRgba(PALETTE.danger, pulse);
+        ctx.lineWidth = Math.max(3, 6 * camera.zoom);
+        ctx.beginPath();
+        ctx.moveTo(swTop.x, swTop.y - trayY);
+        ctx.lineTo(nwTop.x, nwTop.y - trayY);
+        ctx.lineTo(neTop.x, neTop.y - trayY);
+        ctx.stroke();
       }
     } else if (isCorp) {
       // Corporate Office & Lab C architectural acoustic panels & vertical aluminum reveals
@@ -1164,6 +1459,8 @@ export class CanvasRenderer implements IsoRenderer {
   ): void {
     const isGarage = def.theme === 'garage';
     const isCorp = def.theme === 'corporate';
+    const isColo = def.theme === 'colocation';
+    const isHyper = def.theme === 'hyperscale';
     const occupied = new Set<string>();
     for (const item of facility.gridItems) {
       if (item.wallMounted) continue;
@@ -1189,6 +1486,12 @@ export class CanvasRenderer implements IsoRenderer {
           // Corporate raised slate tiles with clean cold-aisle vent corridors
           const isVentRow = (y === 4 || y === 7) && x >= 3 && x <= 10;
           key = isVentRow ? 'corp_vent' : (x + y) % 2 === 0 ? 'corp_a' : 'corp_b';
+        } else if (isColo) {
+          const isVentRow = (y === 5 || y === 9) && x >= 2 && x <= 13;
+          key = isVentRow ? 'colo_vent' : (x + y) % 2 === 0 ? 'colo_a' : 'colo_b';
+        } else if (isHyper) {
+          const isVentRow = (y === 6 || y === 10) && x >= 2 && x <= 15;
+          key = isVentRow ? 'hyper_vent' : (x + y) % 2 === 0 ? 'hyper_a' : 'hyper_b';
         } else {
           // Cold-aisle perforated vent strips across industrial datacenter floor
           const isVentRow = (y === 4 || y === 7) && x >= 1 && x <= 9;
@@ -1268,6 +1571,74 @@ export class CanvasRenderer implements IsoRenderer {
           Math.max(0.8, 1 * camera.zoom),
         );
       }
+    } else if (isColo) {
+      drawFootprintDiamond(
+        ctx,
+        0.18,
+        1.15,
+        2.7,
+        6.4,
+        camera,
+        hexToRgba(SHADES.coloAccent, 0.06),
+        hexToRgba(SHADES.coloLed, 0.42),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      drawFootprintDiamond(
+        ctx,
+        0.15,
+        0.15,
+        def.gridWidth - 0.3,
+        def.gridHeight - 0.3,
+        camera,
+        'rgba(0,0,0,0)',
+        hexToRgba(SHADES.coloAccent, 0.26),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      drawFootprintDiamond(
+        ctx,
+        7,
+        12,
+        2,
+        2,
+        camera,
+        hexToRgba(SHADES.coloLed, 0.1),
+        hexToRgba(SHADES.coloAccent, 0.52),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+    } else if (isHyper) {
+      drawFootprintDiamond(
+        ctx,
+        0.18,
+        1.2,
+        3.1,
+        7.2,
+        camera,
+        hexToRgba(SHADES.hyperChill, 0.08),
+        hexToRgba(SHADES.hyperAccent, 0.4),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      drawFootprintDiamond(
+        ctx,
+        0.15,
+        0.15,
+        def.gridWidth - 0.3,
+        def.gridHeight - 0.3,
+        camera,
+        'rgba(0,0,0,0)',
+        hexToRgba(SHADES.hyperAccent, 0.28),
+        Math.max(1, 1.5 * camera.zoom),
+      );
+      drawFootprintDiamond(
+        ctx,
+        8,
+        14,
+        2,
+        2,
+        camera,
+        hexToRgba(SHADES.hyperChill, 0.12),
+        hexToRgba(SHADES.hyperAccent, 0.55),
+        Math.max(1, 1.5 * camera.zoom),
+      );
     } else if (isCorp) {
       // Dedicated cooling & UPS utility zone on left side of Lab C
       drawFootprintDiamond(
@@ -1467,12 +1838,15 @@ export class CanvasRenderer implements IsoRenderer {
         item.objectType === 'rack_12u' ||
         item.objectType === 'rack_24u' ||
         item.objectType === 'rack_42u' ||
+        item.objectType === 'rack_48u_hd' ||
         item.objectType === 'ups_basic' ||
         item.objectType === 'ups_industrial' ||
+        item.objectType === 'ups_megawatt_bank' ||
         item.objectType === 'wall_extractor' ||
         item.objectType === 'split_ac' ||
         item.objectType === 'chiller_compact' ||
-        item.objectType === 'liquid_cooling_unit';
+        item.objectType === 'liquid_cooling_unit' ||
+        item.objectType === 'cdu_cooling_unit';
       if (!isPowered) continue;
 
       const fp = getRotatedFootprint(item.width, item.height, item.rotation);
@@ -1481,8 +1855,12 @@ export class CanvasRenderer implements IsoRenderer {
         item.objectType === 'wall_extractor' ||
         item.objectType === 'split_ac' ||
         item.objectType === 'chiller_compact' ||
-        item.objectType === 'liquid_cooling_unit';
-      const isUps = item.objectType === 'ups_basic' || item.objectType === 'ups_industrial';
+        item.objectType === 'liquid_cooling_unit' ||
+        item.objectType === 'cdu_cooling_unit';
+      const isUps =
+        item.objectType === 'ups_basic' ||
+        item.objectType === 'ups_industrial' ||
+        item.objectType === 'ups_megawatt_bank';
 
       ctx.strokeStyle = facility.telemetry.powerOverloaded
         ? PALETTE.danger
@@ -1515,8 +1893,23 @@ export class CanvasRenderer implements IsoRenderer {
     if (baseW === undefined || baseH === undefined) return;
     const fp = getRotatedFootprint(baseW, baseH, preview.rotation);
     const pulse = 0.24 + 0.1 * Math.sin(timeMs * 0.008);
-    const validColor = preview.mode === 'move' ? PALETTE.energy : PALETTE.money;
+    const isClone = preview.mode === 'clone_rack';
+    const validColor = isClone ? PALETTE.compute : preview.mode === 'move' ? PALETTE.energy : PALETTE.money;
     const color = preview.valid ? validColor : PALETTE.danger;
+
+    if (isClone) {
+      drawFootprintDiamond(
+        ctx,
+        preview.gridX - 0.08,
+        preview.gridY - 0.08,
+        fp.w + 0.16,
+        fp.h + 0.16,
+        camera,
+        hexToRgba(preview.valid ? PALETTE.money : PALETTE.danger, 0.1 + pulse * 0.35),
+        preview.valid ? PALETTE.money : PALETTE.danger,
+        Math.max(1.6, 1.8 * camera.zoom),
+      );
+    }
 
     drawFootprintDiamond(
       ctx,
@@ -1540,7 +1933,7 @@ export class CanvasRenderer implements IsoRenderer {
     if (sprite) {
       const anchor = tileTopToScreen(preview.gridX, preview.gridY, camera);
       ctx.save();
-      ctx.globalAlpha = preview.valid ? (preview.mode === 'move' ? 0.78 : 0.72) : 0.42;
+      ctx.globalAlpha = preview.valid ? (isClone ? 0.8 : preview.mode === 'move' ? 0.78 : 0.72) : 0.42;
       ctx.drawImage(
         sprite.canvas,
         snapPixel(anchor.x - sprite.anchorX * camera.zoom),
@@ -1563,6 +1956,22 @@ export class CanvasRenderer implements IsoRenderer {
       ctx.lineTo(c.x - r, c.y + r * 0.6);
       ctx.stroke();
     }
+
+    if (isClone) {
+      const badgePt = tileToScreen(
+        preview.gridX + fp.w * 0.5 - 0.5,
+        preview.gridY + fp.h * 0.5 - 0.5,
+        camera,
+      );
+      const count = preview.cloneServerCount ?? 0;
+      this.drawPillLabel(
+        ctx,
+        badgePt.x,
+        badgePt.y - 58 * camera.zoom,
+        `×${count} SRV`,
+        preview.valid ? PALETTE.money : PALETTE.danger,
+      );
+    }
   }
 
   private renderAmbientLighting(
@@ -1582,6 +1991,12 @@ export class CanvasRenderer implements IsoRenderer {
     } else if (theme === 'corporate') {
       g.addColorStop(0, hexToRgba(SHADES.corpAccent, 0.06 * breath));
       g.addColorStop(1, 'rgba(0,0,0,0)');
+    } else if (theme === 'colocation') {
+      g.addColorStop(0, hexToRgba(SHADES.coloLed, 0.07 * breath));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+    } else if (theme === 'hyperscale') {
+      g.addColorStop(0, hexToRgba(SHADES.hyperAccent, 0.07 * breath));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
     } else {
       g.addColorStop(0, hexToRgba(PALETTE.compute, 0.05 * breath));
       g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -1594,7 +2009,15 @@ export class CanvasRenderer implements IsoRenderer {
     const se = tileTopToScreen(def.gridWidth, def.gridHeight, camera);
     const sw = tileTopToScreen(0, def.gridHeight, camera);
     ctx.strokeStyle = hexToRgba(
-      theme === 'garage' ? '#3A3740' : theme === 'corporate' ? '#475569' : '#334155',
+      theme === 'garage'
+        ? '#3A3740'
+        : theme === 'corporate'
+          ? '#475569'
+          : theme === 'colocation'
+            ? SHADES.coloTrim
+            : theme === 'hyperscale'
+              ? '#8AA4BC'
+              : '#334155',
       0.6,
     );
     ctx.lineWidth = 1;
@@ -1610,7 +2033,11 @@ export class CanvasRenderer implements IsoRenderer {
         ? PALETTE.garageLamp
         : theme === 'corporate'
           ? SHADES.corpAccent
-          : PALETTE.compute;
+          : theme === 'colocation'
+            ? SHADES.coloLed
+            : theme === 'hyperscale'
+              ? SHADES.hyperAccent
+              : PALETTE.compute;
     ctx.fillRect(se.x - 2, se.y - 1, 4, 2);
 
     // Suppress unused TILE_H warning while keeping geometry consistent

@@ -16,10 +16,15 @@ export const ALL_EMPLOYEE_CHARACTER_ROLES: readonly EmployeeRole[] = [
   'sales',
 ] as const;
 
-export const MAX_VISIBLE_STAFF_BY_THEME: Record<'garage' | 'industrial' | 'corporate', number> = {
+export const MAX_VISIBLE_STAFF_BY_THEME: Record<
+  'garage' | 'industrial' | 'corporate' | 'colocation' | 'hyperscale',
+  number
+> = {
   garage: 4,
   industrial: 7,
   corporate: 8,
+  colocation: 10,
+  hyperscale: 12,
 };
 
 export interface CharacterRenderState {
@@ -1029,7 +1034,10 @@ export function getFacilityCharacters(
   const office = facility.gridItems.find((i) => i.objectType === 'office_glass');
   const panel = facility.gridItems.find((i) => i.objectType === 'electrical_panel');
   const upsUnits = facility.gridItems.filter(
-    (i) => i.objectType === 'ups_basic' || i.objectType === 'ups_industrial',
+    (i) =>
+      i.objectType === 'ups_basic' ||
+      i.objectType === 'ups_industrial' ||
+      i.objectType === 'ups_megawatt_bank',
   );
   const racks = facility.gridItems.filter(
     (i) =>
@@ -1037,7 +1045,8 @@ export function getFacilityCharacters(
       i.objectType === 'workbench_rack' ||
       i.objectType === 'rack_12u' ||
       i.objectType === 'rack_24u' ||
-      i.objectType === 'rack_42u',
+      i.objectType === 'rack_42u' ||
+      i.objectType === 'rack_48u_hd',
   );
 
   const assignedStaff = staff
@@ -1063,6 +1072,54 @@ export function getFacilityCharacters(
           16,
         ),
       ];
+    }
+
+    if (facility.id === 'metro-dc' || facility.id === 'campus-hq') {
+      const hallMid = racks[0]
+        ? getItemFrontSpot(racks[0])
+        : facility.id === 'campus-hq'
+          ? { x: 8.4, y: 6.2 }
+          : { x: 7.2, y: 5.4 };
+      const panelSpot = panel
+        ? { x: panel.gridX + 1.15, y: panel.gridY + 0.55 }
+        : { x: 1.6, y: 4.8 };
+      const founder = computePatrolState(
+        `${facility.id}_founder`,
+        'founder',
+        hallMid,
+        { x: hallMid.x + 2.2, y: hallMid.y + 1.4 },
+        'idle',
+        'inspecting',
+        false,
+        timeMs,
+        0,
+        22,
+      );
+      const tech = computePatrolState(
+        `${facility.id}_tech_preview`,
+        'maintenance_tech',
+        racks[1] ? getItemFrontSpot(racks[1]) : { x: 4.4, y: 6.6 },
+        panelSpot,
+        'inspecting',
+        'inspecting',
+        hasAlert,
+        timeMs,
+        5,
+        19,
+      );
+      const eng = computePatrolState(
+        `${facility.id}_hw_preview`,
+        'hardware_eng',
+        { x: 3.6, y: 3.8 },
+        hallMid,
+        'inspecting',
+        'idle',
+        false,
+        timeMs,
+        8,
+        20,
+      );
+      return [founder, tech, eng];
     }
 
     if (facility.id === 'office-c') {
@@ -1156,8 +1213,10 @@ export function getFacilityCharacters(
   const result: CharacterRenderState[] = [];
   const isGarage = facility.id === 'garage';
   const isCorp = facility.id === 'office-c';
-  const maxTileX = isGarage ? 7.2 : 11.2;
-  const maxTileY = isGarage ? 6.8 : 10.8;
+  const isColo = facility.id === 'metro-dc';
+  const isHyper = facility.id === 'campus-hq';
+  const maxTileX = isGarage ? 7.2 : isHyper ? 17.2 : isColo ? 15.2 : 11.2;
+  const maxTileY = isGarage ? 6.8 : isHyper ? 15.2 : isColo ? 13.2 : 10.8;
 
   const clampSpot = (pt: { x: number; y: number }): { x: number; y: number } => ({
     x: Math.max(0.6, Math.min(maxTileX, pt.x)),
@@ -1165,19 +1224,27 @@ export function getFacilityCharacters(
   });
 
   // Always show founder in garage, or in active room when no staff assigned yet
-  if (isGarage || assignedStaff.length === 0 || isCorp || facility.id === 'nave-b1') {
+  if (isGarage || assignedStaff.length === 0 || isCorp || isColo || isHyper || facility.id === 'nave-b1') {
     const founderA = desk
       ? getItemFrontSpot(desk)
       : office
         ? getItemFrontSpot(office)
         : isGarage
           ? { x: 5.9, y: 2.36 }
-          : { x: 9.2, y: 2.5 };
+          : isHyper
+            ? { x: 12.4, y: 3.2 }
+            : isColo
+              ? { x: 10.6, y: 2.8 }
+              : { x: 9.2, y: 2.5 };
     const founderB = racks[0]
       ? getItemFrontSpot(racks[0])
       : isGarage
         ? { x: 2.0, y: 2.42 }
-        : { x: 5.6, y: 4.5 };
+        : isHyper
+          ? { x: 8.2, y: 7.4 }
+          : isColo
+            ? { x: 7.0, y: 6.2 }
+            : { x: 5.6, y: 4.5 };
     result.push(
       computePatrolState(
         `${facility.id}_founder`,
@@ -1196,9 +1263,13 @@ export function getFacilityCharacters(
 
   const maxStaff = isGarage
     ? MAX_VISIBLE_STAFF_BY_THEME.garage
-    : isCorp
-      ? MAX_VISIBLE_STAFF_BY_THEME.corporate
-      : MAX_VISIBLE_STAFF_BY_THEME.industrial;
+    : isHyper
+      ? MAX_VISIBLE_STAFF_BY_THEME.hyperscale
+      : isColo
+        ? MAX_VISIBLE_STAFF_BY_THEME.colocation
+        : isCorp
+          ? MAX_VISIBLE_STAFF_BY_THEME.corporate
+          : MAX_VISIBLE_STAFF_BY_THEME.industrial;
 
   const visibleStaff = assignedStaff.slice(0, maxStaff);
 
@@ -1256,10 +1327,63 @@ export function getFacilityCharacters(
     ],
   ];
 
+  const aisleSlotsHall: Array<[{ x: number; y: number }, { x: number; y: number }]> = [
+    [
+      { x: 3.4, y: 4.8 },
+      { x: 1.6, y: 6.2 },
+    ],
+    [
+      { x: 10.4, y: 3.6 },
+      { x: 7.2, y: 6.4 },
+    ],
+    [
+      { x: 5.2, y: 8.6 },
+      { x: 9.4, y: 7.8 },
+    ],
+    [
+      { x: 2.8, y: 9.4 },
+      { x: 6.4, y: 10.2 },
+    ],
+    [
+      { x: 12.2, y: 5.4 },
+      { x: 8.8, y: 9.6 },
+    ],
+    [
+      { x: 7.4, y: 4.2 },
+      { x: 4.2, y: 4.4 },
+    ],
+    [
+      { x: 13.4, y: 8.8 },
+      { x: 9.6, y: 11.2 },
+    ],
+    [
+      { x: 2.6, y: 3.2 },
+      { x: 6.2, y: 7.4 },
+    ],
+    [
+      { x: 14.2, y: 4.6 },
+      { x: 11.4, y: 7.8 },
+    ],
+    [
+      { x: 4.8, y: 11.4 },
+      { x: 8.6, y: 12.2 },
+    ],
+    [
+      { x: 15.2, y: 10.4 },
+      { x: 12.6, y: 13.4 },
+    ],
+    [
+      { x: 6.6, y: 13.2 },
+      { x: 10.2, y: 14.0 },
+    ],
+  ];
+
   visibleStaff.forEach((emp, idx) => {
     const fallbackPair = isGarage
       ? aisleSlotsGarage[idx % aisleSlotsGarage.length]
-      : aisleSlotsLarge[idx % aisleSlotsLarge.length];
+      : isColo || isHyper
+        ? aisleSlotsHall[idx % aisleSlotsHall.length]
+        : aisleSlotsLarge[idx % aisleSlotsLarge.length];
 
     let spotA = fallbackPair[0];
     let spotB = fallbackPair[1];

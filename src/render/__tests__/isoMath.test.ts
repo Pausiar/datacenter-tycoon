@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getFacilityDefById } from '@/data/facilities';
 import {
+  AUTO_FIT_MIN_ZOOM,
   MAX_ZOOM,
   MIN_ZOOM,
   TILE_H,
@@ -21,6 +22,13 @@ describe('isoMath', () => {
     expect(TILE_W).toBe(64);
     expect(TILE_H).toBe(32);
     expect(TILE_W / TILE_H).toBe(2);
+  });
+
+  it('lowers zoom bounds so 16x14 and 18x16 halls can fit smaller viewports', () => {
+    expect(MIN_ZOOM).toBe(0.35);
+    expect(AUTO_FIT_MIN_ZOOM).toBe(0.45);
+    expect(clampZoom(0.2)).toBe(0.35);
+    expect(clampZoom(0.4)).toBe(0.4);
   });
 
   it('round-trips tileToScreen <-> screenToTile for every tile in garage (8x8)', () => {
@@ -75,6 +83,39 @@ describe('isoMath', () => {
       for (let y = 0; y < def.gridHeight; y++) {
         const screen = tileToScreen(x, y, camera);
         expect(screenToTile(screen.x, screen.y, camera, 'office-c')).toEqual({ x, y });
+      }
+    }
+  });
+
+  it('centers metro-dc (16x14) and campus-hq (18x16) and round-trips every tile', () => {
+    const viewports: Array<[number, number]> = [
+      [1280, 720],
+      [1024, 640],
+      [800, 600],
+    ];
+
+    for (const facilityId of ['metro-dc', 'campus-hq'] as const) {
+      const def = getFacilityDefById(facilityId);
+      expect(def.gridWidth).toBe(facilityId === 'metro-dc' ? 16 : 18);
+      expect(def.gridHeight).toBe(facilityId === 'metro-dc' ? 14 : 16);
+
+      for (const [vw, vh] of viewports) {
+        const camera = centerCameraOnFacility(vw, vh, facilityId);
+        expect(camera.zoom).toBeGreaterThanOrEqual(MIN_ZOOM);
+        expect(camera.zoom).toBeLessThanOrEqual(MAX_ZOOM);
+
+        const mid = tileToScreen(def.gridWidth / 2, def.gridHeight / 2, camera);
+        expect(mid.x).toBeGreaterThan(vw * 0.18);
+        expect(mid.x).toBeLessThan(vw * 0.88);
+        expect(mid.y).toBeGreaterThan(vh * 0.12);
+        expect(mid.y).toBeLessThan(vh * 0.92);
+
+        for (let x = 0; x < def.gridWidth; x++) {
+          for (let y = 0; y < def.gridHeight; y++) {
+            const screen = tileToScreen(x, y, camera);
+            expect(screenToTile(screen.x, screen.y, camera, facilityId)).toEqual({ x, y });
+          }
+        }
       }
     }
   });

@@ -9,6 +9,7 @@ import type {
   ServerComputedStats,
 } from '@/sim/types';
 import {
+  AUTO_FIT_MIN_ZOOM,
   DEFAULT_ZOOM,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -40,6 +41,7 @@ export {
   MIN_ZOOM,
   MAX_ZOOM,
   DEFAULT_ZOOM,
+  AUTO_FIT_MIN_ZOOM,
   PALETTE,
   SHADES,
   hexToRgba,
@@ -69,10 +71,12 @@ export interface BuildPreviewState {
   gridY: number;
   rotation: GridRotation;
   valid: boolean;
-  mode?: 'place' | 'move';
+  mode?: 'place' | 'move' | 'clone_rack';
   width?: number;
   height?: number;
   corporate?: boolean;
+  /** Server count stamped on the clone ghost badge, e.g. `"×4 SRV"`. */
+  cloneServerCount?: number;
 }
 
 export interface RenderFrameOptions {
@@ -138,6 +142,17 @@ export interface IsoViewportProps {
     state: GameState,
     facilityId: FacilityId,
     itemId: string,
+    gridX: number,
+    gridY: number,
+    rotation?: GridRotation,
+  ) => { ok: boolean; reasonCode?: string };
+  /** Slice 0 store field: when set, IsoViewport stamps a `clone_rack` ghost. */
+  cloningRackId?: string | null;
+  cloneBuyMissingParts?: boolean;
+  canCloneRack?: (
+    state: GameState,
+    sourceRackId: string,
+    facilityId: FacilityId,
     gridX: number,
     gridY: number,
     rotation?: GridRotation,

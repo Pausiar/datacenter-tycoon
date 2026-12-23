@@ -6,9 +6,11 @@ export const TILE_H = 32;
 export const HALF_TILE_W = TILE_W / 2;
 export const HALF_TILE_H = TILE_H / 2;
 
-export const MIN_ZOOM = 0.5;
+export const MIN_ZOOM = 0.35;
 export const MAX_ZOOM = 3.0;
 export const DEFAULT_ZOOM = 1.2;
+/** Auto-fit floor used by `centerCameraOnFacility` so 16×14 / 18×16 rooms stay readable. */
+export const AUTO_FIT_MIN_ZOOM = 0.45;
 
 export interface CameraState {
   offsetX: number;
@@ -255,7 +257,7 @@ export function centerCameraOnFacility(
   const usableH = Math.max(200, viewportH - 170);
 
   const fitZoom = Math.min(usableW / bounds.width, usableH / bounds.height);
-  const zoom = clampZoom(preferredZoom ?? Math.max(0.75, Math.min(1.65, fitZoom)));
+  const zoom = clampZoom(preferredZoom ?? Math.max(AUTO_FIT_MIN_ZOOM, Math.min(1.65, fitZoom)));
 
   // Slight rightward shift balances the left sidebar HUD rail
   const centerScreenX = viewportW > 640 ? viewportW * 0.52 : viewportW * 0.5;
