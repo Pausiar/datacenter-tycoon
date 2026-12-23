@@ -1,3 +1,4 @@
+import { getComponentById } from '@/data/components';
 import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
 import { buildClusterGroups } from './cluster';
 import { SIM_CONSTANTS } from './contracts';
@@ -8,10 +9,12 @@ import { getResearchModifiers } from './research';
 import { getFacilityWearReduction } from './staff';
 import type {
   ActionResult,
+  CoolingKind,
   FacilityId,
   FacilityTelemetry,
   GameState,
   PlaceableObjectType,
+  ServerInstance,
 } from './types';
 
 export function calculateThrottleAndWear(
@@ -88,6 +91,79 @@ export function getFacilityHvacTotals(
   };
 }
 
+export function getServerCoolingKind(server: ServerInstance): CoolingKind {
+  const cooling = getComponentById(server.spec.coolingId);
+  return cooling?.coolingKind ?? 'air';
+}
+
+export function getFacilityCoolingProfile(
+  state: GameState,
+  facilityId: FacilityId,
+): {
+  liquidShare: number;
+  immersionShare: number;
+  cduCount: number;
+  hdRackCount: number;
+  coolingEffectivenessMult: number;
+  pueRelief: number;
+} {
+  const facility = state.facilities[facilityId];
+  const servers = state.servers.filter(
+    (server) => server.facilityId === facilityId && server.status !== 'faulted',
+  );
+  let liquid = 0;
+  let immersion = 0;
+  for (const server of servers) {
+    const kind = getServerCoolingKind(server);
+    if (kind === 'liquid') liquid += 1;
+    if (kind === 'immersion') immersion += 1;
+  }
+  const denom = Math.max(1, servers.length);
+  const liquidShare = liquid / denom;
+  const immersionShare = immersion / denom;
+
+  let cduCount = 0;
+  let hdRackCount = 0;
+  for (const item of facility.gridItems) {
+    if (item.objectType === 'cdu_cooling_unit') cduCount += 1;
+    if (item.objectType === 'rack_48u_hd') hdRackCount += 1;
+  }
+
+  const coolingEffectivenessMult = roundTo(
+    1 + 0.06 * liquidShare + 0.12 * immersionShare + 0.04 * cduCount,
+    4,
+  );
+  const pueRelief = roundTo(0.01 * liquidShare + 0.025 * immersionShare + 0.015 * cduCount, 4);
+
+  return {
+    liquidShare: roundTo(liquidShare, 4),
+    immersionShare: roundTo(immersionShare, 4),
+    cduCount,
+    hdRackCount,
+    coolingEffectivenessMult,
+    pueRelief,
+  };
+}
+
+function inferenceUtilizationForServer(state: GameState, server: ServerInstance): number {
+  const assignments = server.inferenceAssignments ?? [];
+  if (assignments.length > 0) {
+    let weighted = 0;
+    let weightSum = 0;
+    for (const assignment of assignments) {
+      const model = state.models.find((m) => m.id === assignment.modelId);
+      const util = clamp(model?.inferenceUtilization ?? 0.25, 0.2, 1.0);
+      weighted += util * Math.max(0, assignment.weightPct);
+      weightSum += Math.max(0, assignment.weightPct);
+    }
+    return weightSum > 0 ? clamp(weighted / weightSum, 0.2, 1.0) : 0.25;
+  }
+  const model = server.assignedProjectId
+    ? state.models.find((m) => m.id === server.assignedProjectId)
+    : undefined;
+  return clamp(model?.inferenceUtilization ?? 0.25, 0.2, 1.0);
+}
+
 export function getRepairCostEur(buildCostEur: number): number {
   return roundTo(buildCostEur * SIM_CONSTANTS.REPAIR_COST_RATIO, 2);
 }
@@ -116,10 +192,24 @@ export function stepFacilityPhysics(
     if (group.workload === 'training') {
       utilization = 0.95;
     } else if (group.workload === 'inference') {
-      const model = group.assignedProjectId
-        ? state.models.find((m) => m.id === group.assignedProjectId)
-        : undefined;
-      utilization = clamp(model?.inferenceUtilization ?? 0.25, 0.2, 1.0);
+      const members = state.servers.filter(
+        (server) =>
+          server.facilityId === group.facilityId &&
+          server.workload === 'inference' &&
+          server.status !== 'faulted' &&
+          (server.templateId ?? 'custom') === group.templateId &&
+          server.assignedProjectId === group.assignedProjectId,
+      );
+      if (members.length > 0) {
+        utilization =
+          members.reduce((acc, server) => acc + inferenceUtilizationForServer(state, server), 0) /
+          members.length;
+      } else {
+        const model = group.assignedProjectId
+          ? state.models.find((m) => m.id === group.assignedProjectId)
+          : undefined;
+        utilization = clamp(model?.inferenceUtilization ?? 0.25, 0.2, 1.0);
+      }
     }
 
     const scaledIdleWatts = group.totalIdleWatts * researchMods.idlePowerMult;
@@ -131,10 +221,14 @@ export function stepFacilityPhysics(
   const itPowerKw = roundTo(itPowerWatts / 1000, 4);
   const hvacTotals = getFacilityHvacTotals(state, facilityId);
   const upsTotals = getFacilityUpsTotals(state, facilityId);
+  const coolingProfile = getFacilityCoolingProfile(state, facilityId);
   const heatInputKw = itPowerKw;
   const eventHvacMult = eventMods.hvacCapacityMultByFacility[facilityId] ?? 1;
   const coolingCapacityKw = roundTo(
-    hvacTotals.totalCoolingKw * researchMods.hvacCapacityMult * eventHvacMult,
+    hvacTotals.totalCoolingKw *
+      researchMods.hvacCapacityMult *
+      eventHvacMult *
+      coolingProfile.coolingEffectivenessMult,
     3,
   );
 
@@ -147,7 +241,7 @@ export function stepFacilityPhysics(
     itPowerKw > 0.05
       ? totalPowerKw / itPowerKw
       : facDef.basePue;
-  const pue = roundTo(Math.max(1.1, rawPue + researchMods.pueBonus), 3);
+  const pue = roundTo(Math.max(1.1, rawPue + researchMods.pueBonus - coolingProfile.pueRelief), 3);
 
   const powerOutageActive = Boolean(eventMods.powerOutageByFacility[facilityId]);
   const eventPowerCapMult = eventMods.powerCapMultByFacility[facilityId] ?? 1;
@@ -224,6 +318,8 @@ export function stepFacilityPhysics(
     upsBackupKw: upsTotals.upsBackupKw,
     upsAutonomyHours: upsTotals.upsAutonomyHours,
     powerOutageActive,
+    fiberUtilizationPct: prevTelemetry.fiberUtilizationPct ?? 0,
+    fiberThrottled: prevTelemetry.fiberThrottled ?? false,
   };
 
   const newlyFaultedNames: string[] = [];
