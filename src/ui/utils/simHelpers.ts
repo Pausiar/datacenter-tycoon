@@ -1,4 +1,17 @@
 import { getApiPricingTier, getComponentById, getDatasetById, getModelSizeConfig } from '@/data';
+import { formatCurrencyEUR, t } from '@/i18n';
+import {
+  evaluateComponentAvailability,
+  getEffectiveComponentPrice,
+  getMaxServersFittingInRack,
+  type AvailabilityReason,
+  type ComponentAvailabilityResult,
+  type EvaluateComponentAvailabilityContext,
+} from '@/sim/availability';
+import {
+  evaluateServerSoftWarnings,
+  type ServerSoftWarning,
+} from '@/sim/compatibility';
 import { SIM_CONSTANTS } from '@/sim/contracts';
 import type {
   AIModelProject,
@@ -9,7 +22,10 @@ import type {
   CompatibilityIssue,
   CompatibilityResult,
   FacilityId,
+  GameLocale,
   GameState,
+  HardwareComponent,
+  PlaceableObjectType,
   QualityBreakdown,
   ServerBuildSpec,
   ServerComputedStats,
@@ -26,7 +42,8 @@ export function getServerGpuCount(spec: ServerBuildSpec): number {
 
 export function getServerRackUnitsPreview(spec: ServerBuildSpec): number {
   const chassis = getComponentById(spec.chassisId);
-  return chassis?.rackUnits ?? 0;
+  if (!chassis || chassis.slot !== 'chassis') return 0;
+  return chassis.rackUnits && chassis.rackUnits > 0 ? chassis.rackUnits : 2;
 }
 
 export function getRackUsedUnitsPreview(state: GameState, rackId: string): number {
@@ -410,4 +427,157 @@ export function getPlayerPriceIndex(state: GameState): number {
   const best = getBestPublishedModel(state);
   if (!best) return 50;
   return getApiPricingTier(best.priceTier).priceIndex;
+}
+
+/** Slice 0 omitted roomShort keys for metro-dc / campus-hq; fall back to facility names. */
+export const FACILITY_ROOM_SHORT_KEY: Record<FacilityId, string> = {
+  garage: 'facilityCard.roomShort.garage',
+  'nave-b1': 'facilityCard.roomShort.naveB1',
+  'office-c': 'facilityCard.roomShort.officeC',
+  'metro-dc': 'facility.metroDc.name',
+  'campus-hq': 'facility.campusHq.name',
+};
+
+const RACK_OBJECT_TYPES: ReadonlySet<string> = new Set([
+  'floor_stand',
+  'workbench_rack',
+  'rack_12u',
+  'rack_24u',
+  'rack_42u',
+  'rack_48u_hd',
+]);
+
+export function isRackObjectType(objectType: string): objectType is PlaceableObjectType {
+  return RACK_OBJECT_TYPES.has(objectType);
+}
+
+export function countRecordQty(rec: Record<string, number>): number {
+  return Object.values(rec).reduce((sum, n) => sum + n, 0);
+}
+
+export function availabilitySortRank(
+  status: ComponentAvailabilityResult['status'],
+): number {
+  if (status === 'available') return 0;
+  if (status === 'warning') return 1;
+  return 2;
+}
+
+export function evaluatePartAvailability(
+  state: GameState,
+  part: HardwareComponent,
+  ctx: EvaluateComponentAvailabilityContext = {},
+): ComponentAvailabilityResult {
+  return evaluateComponentAvailability(state, part, ctx);
+}
+
+export function getShopPartAvailability(
+  state: GameState,
+  part: HardwareComponent,
+): ComponentAvailabilityResult {
+  return evaluateComponentAvailability(state, part, {
+    shopOnly: true,
+    quantity: 1,
+    buyMissingParts: true,
+  });
+}
+
+export function formatAvailabilityReason(
+  reason: AvailabilityReason,
+  locale: GameLocale,
+): string {
+  switch (reason.code) {
+    case 'research_locked':
+      return t(
+        'availability.researchLocked',
+        { name: t(reason.researchNameKey, undefined, locale) },
+        locale,
+      );
+    case 'incompatible_form_factor': {
+      const detail = reason.detail ?? '';
+      if (detail === 'RACK_6U' || detail === 'RACK_8U') {
+        return t('availability.needsLargerChassis', undefined, locale);
+      }
+      return t('availability.incompatibleFormFactor', { detail }, locale);
+    }
+    case 'incompatible_socket':
+      return t('availability.incompatibleSocket', { detail: reason.detail ?? '' }, locale);
+    case 'incompatible_memory':
+      return t('availability.incompatibleMemory', { detail: reason.detail ?? '' }, locale);
+    case 'gpu_slots_full':
+      return t('availability.gpuSlotsFull', undefined, locale);
+    case 'ram_slots_full':
+      return t('availability.ramSlotsFull', undefined, locale);
+    case 'requires_liquid_cooling':
+      return t('availability.requiresLiquidCooling', undefined, locale);
+    case 'out_of_stock':
+      return t('availability.outOfStock', { owned: reason.owned }, locale);
+    case 'insufficient_funds':
+      return t(
+        'availability.needMore',
+        { eur: formatCurrencyEUR(reason.shortfallEur, locale) },
+        locale,
+      );
+    case 'power_warning':
+      return t('availability.powerWarning', undefined, locale);
+    case 'cooling_warning':
+      return t('availability.coolingWarning', undefined, locale);
+    default:
+      return '';
+  }
+}
+
+export function formatSoftWarningLabel(
+  warning: ServerSoftWarning,
+  locale: GameLocale,
+): string {
+  if (warning.code === 'ramBelowHalfVram') {
+    return t('compat.softRamBelowHalfVram', warning.params, locale);
+  }
+  if (warning.code === 'lowNicForMultiNode') {
+    return t('compat.softLowNic', warning.params, locale);
+  }
+  if (warning.code === 'lowStorageForDataset') {
+    return t('hint.nvmeStaging', warning.params, locale);
+  }
+  return warning.code;
+}
+
+export function getBuildSoftWarnings(
+  spec: ServerBuildSpec,
+  stats: ServerComputedStats,
+): ServerSoftWarning[] {
+  return evaluateServerSoftWarnings(spec, stats);
+}
+
+export function getRackFreeUnits(state: GameState, rackId: string): number {
+  const rack = state.racks.find((r) => r.id === rackId);
+  if (!rack) return 0;
+  return Math.max(0, rack.capacityU - getRackUsedUnitsPreview(state, rackId));
+}
+
+export function getMaxFitForChassis(
+  state: GameState,
+  rackId: string,
+  chassis: HardwareComponent | undefined,
+  excludeServerId?: string,
+): number {
+  return getMaxServersFittingInRack(state, rackId, chassis, excludeServerId);
+}
+
+export function getAdjustedPartPrice(state: GameState, part: HardwareComponent): number {
+  return getEffectiveComponentPrice(state, part);
+}
+
+export function getPublishedModels(state: GameState): AIModelProject[] {
+  return state.models.filter((m) => m.status === 'published');
+}
+
+export function specPartQuantity(spec: ServerBuildSpec, part: HardwareComponent): number {
+  if (part.slot === 'cpu') return Math.max(1, spec.cpuCount || 1);
+  if (part.slot === 'ram') return Math.max(1, spec.ramCount || 1);
+  if (part.slot === 'gpu') return Math.max(1, spec.gpuCount || 1);
+  if (part.slot === 'storage') return Math.max(1, spec.storageCount || 1);
+  if (part.slot === 'psu') return Math.max(1, spec.psuCount || 1);
+  return 1;
 }

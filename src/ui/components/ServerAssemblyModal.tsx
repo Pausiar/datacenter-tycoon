@@ -21,6 +21,7 @@ import {
   t,
 } from '@/i18n';
 import type { ServerCutawayCanvasProps } from '@/render';
+import { evaluateBuildReadiness } from '@/sim/availability';
 import {
   COMPONENT_SLOTS,
   type ComponentSlot,
@@ -30,9 +31,17 @@ import {
 import { useGameEngines, useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
 import {
+  availabilitySortRank,
+  countRecordQty,
+  evaluatePartAvailability,
   evaluateServerBuildPreview,
+  formatAvailabilityReason,
+  formatSoftWarningLabel,
+  getBuildSoftWarnings,
+  getMaxFitForChassis,
   getRackUsedUnitsPreview,
   isFloorStandRack,
+  specPartQuantity,
 } from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
 
@@ -103,6 +112,7 @@ function getComponentSpecsLine(part: HardwareComponent, locale: 'es' | 'en'): st
   if (part.readSpeedGbps) specs.push(`${part.readSpeedGbps} GB/s`);
   if (part.psuCapacityWatts) specs.push(`${part.psuCapacityWatts}W`);
   if (part.coolingCapacityWatts) specs.push(`≤${part.coolingCapacityWatts}W`);
+  if (part.coolingKind) specs.push(part.coolingKind);
   if (part.bandwidthGbps) specs.push(`${part.bandwidthGbps} Gbps`);
   if (part.integratedNicGbps) specs.push(`NIC ${part.integratedNicGbps}G`);
   if (part.loadWatts > 0) specs.push(`${part.loadWatts}W TDP`);
@@ -175,6 +185,8 @@ export function ServerAssemblyModal({
   const [saveAsTemplate, setSaveAsTemplate] = useState(false);
   const [templateName, setTemplateName] = useState(() => `Plano-${game.nextIds.template}`);
   const [buyMissingParts, setBuyMissingParts] = useState(true);
+  const [assembleQty, setAssembleQty] = useState(1);
+  const [hideUnavailable, setHideUnavailable] = useState(false);
   const [targetRackId, setTargetRackId] = useState<string>(() => {
     if (editingServer) return editingServer.rackId;
     if (selectedRackId && game.racks.some((r) => r.id === selectedRackId)) {
@@ -191,6 +203,7 @@ export function ServerAssemblyModal({
       setServerName(editingServer.name);
       setTargetRackId(editingServer.rackId);
       setTab('build');
+      setAssembleQty(1);
       return;
     }
     if (assemblyTemplateId) {
@@ -231,44 +244,94 @@ export function ServerAssemblyModal({
   const partsDiff = useMemo(() => {
     const needed = countSpecParts(spec);
     const oldParts = editingServer ? countSpecParts(editingServer.spec) : new Map<string, number>();
-
     let returnedCount = 0;
-    const pool = new Map<string, number>();
-    for (const [id, qty] of Object.entries(game.inventory)) {
-      if (qty > 0) pool.set(id, qty);
-    }
     for (const [id, oldQty] of oldParts.entries()) {
-      pool.set(id, (pool.get(id) ?? 0) + oldQty);
       const nextQty = needed.get(id) ?? 0;
       if (oldQty > nextQty) {
         returnedCount += oldQty - nextQty;
       }
     }
+    return { returnedCount };
+  }, [spec, editingServer]);
 
-    let missingCostEur = 0;
-    for (const [id, qty] of needed.entries()) {
-      const owned = pool.get(id) ?? 0;
-      const missing = Math.max(0, qty - owned);
-      if (missing > 0) {
-        const part = getComponentById(id);
-        missingCostEur += (part?.priceEur ?? 0) * missing;
-      }
-    }
-
-    return { missingCostEur, returnedCount };
-  }, [spec, game.inventory, editingServer]);
-
-  const missingPartsCost = partsDiff.missingCostEur;
   const isAutoFloorTarget = !isEditMode && targetRackId === AUTO_FLOOR_TARGET;
   const selectedRack = isAutoFloorTarget
     ? undefined
     : game.racks.find((r) => r.id === targetRackId);
+  const selectedChassis = getComponentById(spec.chassisId);
+  const isTowerChassis = selectedChassis?.formFactor === 'TOWER';
+  const quantity = isEditMode ? 1 : Math.max(1, assembleQty);
+
+  const targetFacilityId = isEditMode
+    ? editingServer?.facilityId ?? game.activeFacilityId
+    : isAutoFloorTarget
+      ? game.activeFacilityId
+      : selectedRack?.facilityId ?? game.activeFacilityId;
+
+  const readiness = useMemo(
+    () =>
+      evaluateBuildReadiness(game, spec, {
+        targetRackId: isEditMode
+          ? editingServer?.rackId ?? null
+          : isAutoFloorTarget
+            ? null
+            : selectedRack?.id ?? null,
+        targetFacilityId,
+        quantity,
+        buyMissingParts,
+        editServerId: editingServer?.id ?? null,
+      }),
+    [
+      game,
+      spec,
+      isEditMode,
+      editingServer,
+      isAutoFloorTarget,
+      selectedRack,
+      targetFacilityId,
+      quantity,
+      buyMissingParts,
+    ],
+  );
+
+  const missingPartsCost = readiness.totalMissingCostEur;
+  const inventoryUsedCount = countRecordQty(readiness.partsFromInventory);
+  const maxFitInTarget = readiness.maxFitInTarget;
   const slotParts = getComponentsBySlot(activeSlot);
   const activeSpecKey = SLOT_TO_SPEC_KEY[activeSlot];
   const selectedPartId = spec[activeSpecKey] as string | null;
   const countMeta = COUNT_SLOTS[activeSlot];
-  const selectedChassis = getComponentById(spec.chassisId);
-  const isTowerChassis = selectedChassis?.formFactor === 'TOWER';
+  const mb = getComponentById(spec.motherboardId);
+  const softWarnings = getBuildSoftWarnings(spec, evalResult.stats);
+  const liquidIssue = evalResult.issues.find((i) => i.code === 'compat.requiresLiquidCooling');
+
+  const rankedSlotParts = useMemo(() => {
+    const ranked = slotParts.map((part) => {
+      const partQty = specPartQuantity(spec, part) * quantity;
+      const availability = evaluatePartAvailability(game, part, {
+        spec,
+        quantity: partQty,
+        buyMissingParts,
+      });
+      return { part, availability };
+    });
+    ranked.sort(
+      (a, b) =>
+        availabilitySortRank(a.availability.status) - availabilitySortRank(b.availability.status),
+    );
+    if (!hideUnavailable) return ranked;
+    return ranked.filter(
+      ({ part, availability }) =>
+        availability.status !== 'disabled' || part.id === selectedPartId,
+    );
+  }, [slotParts, spec, quantity, game, buyMissingParts, hideUnavailable, selectedPartId]);
+
+  useEffect(() => {
+    if (isEditMode) return;
+    if (maxFitInTarget > 0 && assembleQty > maxFitInTarget) {
+      setAssembleQty(maxFitInTarget);
+    }
+  }, [assembleQty, isEditMode, maxFitInTarget]);
 
   const handleSelectPart = (partId: string | null) => {
     setSpec((prev) => {
@@ -305,12 +368,12 @@ export function ServerAssemblyModal({
     if (!countMeta) return;
     setSpec((prev) => {
       const maxVal = (() => {
-        const mb = getComponentById(prev.motherboardId);
+        const board = getComponentById(prev.motherboardId);
         const ch = getComponentById(prev.chassisId);
-        if (activeSlot === 'cpu') return mb?.cpuSockets ?? 2;
-        if (activeSlot === 'ram') return mb?.ramSlots ?? 8;
-        if (activeSlot === 'gpu') return Math.min(mb?.pcieGpuSlots ?? 4, ch?.maxGpus ?? 4);
-        if (activeSlot === 'storage') return Math.min(mb?.storagePorts ?? 8, ch?.storageBays ?? 8);
+        if (activeSlot === 'cpu') return board?.cpuSockets ?? 2;
+        if (activeSlot === 'ram') return board?.ramSlots ?? 8;
+        if (activeSlot === 'gpu') return Math.min(board?.pcieGpuSlots ?? 4, ch?.maxGpus ?? 4);
+        if (activeSlot === 'storage') return Math.min(board?.storagePorts ?? 8, ch?.storageBays ?? 8);
         if (activeSlot === 'psu') return ch?.psuBays ?? 2;
         return 4;
       })();
@@ -348,8 +411,13 @@ export function ServerAssemblyModal({
     }
   };
 
+  const canAssemble =
+    evalResult.valid &&
+    readiness.ok &&
+    (isEditMode || isAutoFloorTarget || Boolean(selectedRack));
+
   const handleAssemble = () => {
-    if (!evalResult.valid) return;
+    if (!canAssemble) return;
     if (editingServer) {
       const ok = dispatchAction({
         type: 'MODIFY_SERVER_PARTS',
@@ -374,6 +442,7 @@ export function ServerAssemblyModal({
       saveAsTemplate,
       templateName: saveAsTemplate ? templateName.trim() || `Plano-${game.nextIds.template}` : undefined,
       buyMissingParts,
+      quantity,
     });
     if (ok) {
       setServerName(`AI-NODE-${String(game.nextIds.server + 1).padStart(3, '0')}`);
@@ -390,7 +459,21 @@ export function ServerAssemblyModal({
     });
   };
 
+  const templateReadiness = (tplSpec: ServerBuildSpec) =>
+    evaluateBuildReadiness(game, tplSpec, {
+      targetRackId: isAutoFloorTarget ? null : selectedRack?.id ?? null,
+      targetFacilityId: isAutoFloorTarget
+        ? game.activeFacilityId
+        : selectedRack?.facilityId ?? game.activeFacilityId,
+      quantity,
+      buyMissingParts,
+    });
+
   const handleDuplicateTemplate = (tplId: string) => {
+    const tpl = game.templates.find((item) => item.id === tplId);
+    if (!tpl) return;
+    const ready = templateReadiness(tpl.spec);
+    if (!ready.ok) return;
     if (!isAutoFloorTarget && !selectedRack) return;
     const ok = dispatchAction({
       type: 'DUPLICATE_FROM_TEMPLATE',
@@ -399,14 +482,129 @@ export function ServerAssemblyModal({
       facilityId: isAutoFloorTarget ? game.activeFacilityId : selectedRack!.facilityId,
       autoPlaceOnFloor: isAutoFloorTarget,
       buyMissingParts,
+      quantity,
     });
     if (ok) {
       closeModal();
     }
   };
 
-  const canAfford = !buyMissingParts || game.economy.balanceEur >= missingPartsCost;
-  const mb = getComponentById(spec.motherboardId);
+  const rackFitsLabel = (() => {
+    if (isAutoFloorTarget) {
+      return t(
+        'assembly.fitsMax',
+        {
+          rack: t('assembly.autoPlaceFloor', undefined, game.locale),
+          free: maxFitInTarget,
+          cap: maxFitInTarget,
+          max: maxFitInTarget,
+        },
+        game.locale,
+      );
+    }
+    if (!selectedRack) return t('common.none', undefined, game.locale);
+    const used =
+      engines.cluster?.getRackUsedUnits(game, selectedRack.id) ??
+      getRackUsedUnitsPreview(game, selectedRack.id);
+    const free = Math.max(0, selectedRack.capacityU - used);
+    const maxFit = getMaxFitForChassis(
+      game,
+      selectedRack.id,
+      selectedChassis,
+      editingServer?.id,
+    );
+    return t(
+      'assembly.fitsMax',
+      { rack: selectedRack.label, free, cap: selectedRack.capacityU, max: maxFit },
+      game.locale,
+    );
+  })();
+
+  const quantityStepper = !isEditMode ? (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-[10px] text-dc-muted">{t('assembly.quantity', undefined, game.locale)}</span>
+      <div className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/80 p-0.5">
+        <button
+          type="button"
+          onClick={() => setAssembleQty((q) => Math.max(1, q - 1))}
+          className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
+          aria-label={t('assembly.quantityMinus', undefined, game.locale)}
+        >
+          <Minus className="h-3 w-3" />
+        </button>
+        <span className="w-7 text-center font-mono text-xs font-semibold tabular-nums text-dc-text">
+          {quantity}
+        </span>
+        <button
+          type="button"
+          onClick={() =>
+            setAssembleQty((q) => Math.min(Math.max(1, maxFitInTarget || 1), q + 1))
+          }
+          className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
+          aria-label={t('assembly.quantityPlus', undefined, game.locale)}
+        >
+          <Plus className="h-3 w-3" />
+        </button>
+      </div>
+      {[1, 2, 4].map((n) => (
+        <button
+          key={n}
+          type="button"
+          disabled={maxFitInTarget > 0 && n > maxFitInTarget}
+          onClick={() => setAssembleQty(n)}
+          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+            quantity === n
+              ? 'border-dc-compute bg-dc-compute/20 text-dc-compute'
+              : 'border-dc-border bg-dc-surface text-dc-muted hover:text-dc-text'
+          } disabled:opacity-40`}
+        >
+          {t('assembly.qtyChip', { n }, game.locale)}
+        </button>
+      ))}
+      <button
+        type="button"
+        disabled={maxFitInTarget < 1}
+        onClick={() => setAssembleQty(Math.max(1, maxFitInTarget))}
+        className="rounded border border-dc-ai/50 bg-dc-ai/15 px-2 py-0.5 text-[10px] font-medium text-dc-ai hover:bg-dc-ai/25 disabled:opacity-40"
+      >
+        {t('assembly.fillRack', undefined, game.locale)}
+      </button>
+      <span className="font-mono text-[10px] text-dc-muted">{rackFitsLabel}</span>
+    </div>
+  ) : null;
+
+  const renderRackOptions = (chassis: HardwareComponent | undefined, qty: number) => (
+    <>
+      <option
+        value={AUTO_FLOOR_TARGET}
+        disabled={
+          evaluateBuildReadiness(game, spec, {
+            targetRackId: null,
+            targetFacilityId: game.activeFacilityId,
+            quantity: qty,
+            buyMissingParts,
+          }).maxFitInTarget < qty
+        }
+      >
+        {t('assembly.autoPlaceFloorOption', undefined, game.locale)}
+      </option>
+      {game.racks.map((rack) => {
+        const used =
+          engines.cluster?.getRackUsedUnits(game, rack.id) ??
+          getRackUsedUnitsPreview(game, rack.id);
+        const maxFit = getMaxFitForChassis(game, rack.id, chassis, editingServer?.id);
+        const facName = t(getFacilityDefById(rack.facilityId).nameKey, undefined, game.locale);
+        return (
+          <option key={rack.id} value={rack.id} disabled={maxFit < qty}>
+            {isFloorStandRack(rack)
+              ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${rack.label})`
+              : rack.label}{' '}
+            ({used}/{rack.capacityU}U · {facName})
+          </option>
+        );
+      })}
+    </>
+  );
 
   return (
     <ModalShell
@@ -466,20 +664,7 @@ export function ServerAssemblyModal({
                 onChange={(e) => setTargetRackId(e.target.value)}
                 className="rounded border border-dc-border bg-dc-surface px-2.5 py-1 text-xs text-dc-text outline-none focus:border-dc-compute"
               >
-                <option value={AUTO_FLOOR_TARGET}>
-                  {t('assembly.autoPlaceFloorOption', undefined, game.locale)}
-                </option>
-                {game.racks.map((rack) => {
-                  const used =
-                    engines.cluster?.getRackUsedUnits(game, rack.id) ??
-                    getRackUsedUnitsPreview(game, rack.id);
-                  const facName = t(getFacilityDefById(rack.facilityId).nameKey, undefined, game.locale);
-                  return (
-                    <option key={rack.id} value={rack.id}>
-                      {rack.label} ({used}/{rack.capacityU}U · {facName})
-                    </option>
-                  );
-                })}
+                {renderRackOptions(selectedChassis, quantity)}
               </select>
             </label>
             <label className="flex items-center gap-2 text-xs text-dc-text">
@@ -491,6 +676,7 @@ export function ServerAssemblyModal({
               />
               {t('assembly.buyMissingParts', undefined, game.locale)}
             </label>
+            {quantityStepper}
           </div>
 
           {game.templates.length === 0 ? (
@@ -499,67 +685,84 @@ export function ServerAssemblyModal({
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {game.templates.map((tpl) => (
-                <div
-                  key={tpl.id}
-                  className="flex flex-col justify-between rounded-xl border border-dc-border bg-dc-bg/70 p-4"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="truncate text-sm font-semibold text-dc-text">{tpl.name}</h3>
-                      <span className="rounded bg-dc-ai/20 px-1.5 py-0.5 font-mono text-[10px] text-dc-ai">
-                        {tpl.stats.rackUnits > 0 ? `${tpl.stats.rackUnits}U` : t('formFactor.TOWER', undefined, game.locale)}
-                      </span>
+              {game.templates.map((tpl) => {
+                const ready = templateReadiness(tpl.spec);
+                const tplSoft = getBuildSoftWarnings(tpl.spec, tpl.stats);
+                return (
+                  <div
+                    key={tpl.id}
+                    className="flex flex-col justify-between rounded-xl border border-dc-border bg-dc-bg/70 p-4"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="truncate text-sm font-semibold text-dc-text">{tpl.name}</h3>
+                        <span className="rounded bg-dc-ai/20 px-1.5 py-0.5 font-mono text-[10px] text-dc-ai">
+                          {tpl.stats.rackUnits > 0 ? `${tpl.stats.rackUnits}U` : t('formFactor.TOWER', undefined, game.locale)}
+                        </span>
+                      </div>
+                      <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
+                        <div>
+                          <span className="block text-[9px] text-dc-muted">TFLOPS</span>
+                          <span className="text-dc-compute">{formatNumber(tpl.stats.computeTflops, game.locale, 0)}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] text-dc-muted">VRAM</span>
+                          <span className="text-dc-ai">{formatVramGb(tpl.stats.vramGb, game.locale)}</span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] text-dc-muted">{t('assembly.stat.watts', undefined, game.locale)}</span>
+                          <span className="text-dc-energy">{tpl.stats.loadWatts} W</span>
+                        </div>
+                        <div>
+                          <span className="block text-[9px] text-dc-muted">{t('assembly.batchCost', undefined, game.locale)}</span>
+                          <span className="text-dc-money">{formatCurrencyEUR(ready.totalMissingCostEur, game.locale)}</span>
+                        </div>
+                      </div>
+                      {!ready.ok && ready.blockingReasonCode && (
+                        <p className="mt-2 text-[10px] text-dc-danger">
+                          {t(ready.blockingReasonCode, ready.blockingParams, game.locale)}
+                        </p>
+                      )}
+                      {tplSoft.length > 0 && (
+                        <p className="mt-1 text-[10px] text-dc-energy">
+                          {formatSoftWarningLabel(tplSoft[0], game.locale)}
+                        </p>
+                      )}
                     </div>
-                    <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
-                      <div>
-                        <span className="block text-[9px] text-dc-muted">TFLOPS</span>
-                        <span className="text-dc-compute">{formatNumber(tpl.stats.computeTflops, game.locale, 0)}</span>
-                      </div>
-                      <div>
-                        <span className="block text-[9px] text-dc-muted">VRAM</span>
-                        <span className="text-dc-ai">{formatVramGb(tpl.stats.vramGb, game.locale)}</span>
-                      </div>
-                      <div>
-                        <span className="block text-[9px] text-dc-muted">{t('assembly.stat.watts', undefined, game.locale)}</span>
-                        <span className="text-dc-energy">{tpl.stats.loadWatts} W</span>
-                      </div>
-                      <div>
-                        <span className="block text-[9px] text-dc-muted">{t('assembly.stat.cost', undefined, game.locale)}</span>
-                        <span className="text-dc-money">{formatCurrencyEUR(tpl.stats.buildCostEur, game.locale)}</span>
-                      </div>
+                    <div className="mt-4 flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSpec({ ...tpl.spec });
+                          setTab('build');
+                        }}
+                        className="flex-1 rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text transition hover:bg-dc-active"
+                      >
+                        {tr('assembly.loadIntoBuilder', 'Cargar', 'Load', undefined, game.locale)}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!ready.ok || (!isAutoFloorTarget && !selectedRack)}
+                        onClick={() => handleDuplicateTemplate(tpl.id)}
+                        className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-dc-money/90 px-2.5 py-1.5 text-xs font-semibold text-dc-bg transition hover:bg-dc-money disabled:opacity-40"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>
+                          {quantity > 1
+                            ? t('assembly.bulkDuplicate', { n: quantity }, game.locale)
+                            : t('assembly.duplicateButton', undefined, game.locale)}
+                        </span>
+                      </button>
                     </div>
                   </div>
-                  <div className="mt-4 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSpec({ ...tpl.spec });
-                        setTab('build');
-                      }}
-                      className="flex-1 rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text transition hover:bg-dc-active"
-                    >
-                      {tr('assembly.loadIntoBuilder', 'Cargar', 'Load', undefined, game.locale)}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!isAutoFloorTarget && !selectedRack}
-                      onClick={() => handleDuplicateTemplate(tpl.id)}
-                      className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-dc-money/90 px-2.5 py-1.5 text-xs font-semibold text-dc-bg transition hover:bg-dc-money disabled:opacity-40"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>{t('assembly.duplicateButton', undefined, game.locale)}</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
       ) : (
         <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-            {/* Column 1: 9-step list */}
             <div className="space-y-1 lg:col-span-3">
               {COMPONENT_SLOTS.map((slot) => {
                 const status = slotStatus[slot];
@@ -626,7 +829,6 @@ export function ServerAssemblyModal({
               })}
             </div>
 
-            {/* Column 2: Interactive 2D cutaway canvas + live compatibility */}
             <div className="flex flex-col gap-3 lg:col-span-5">
               <div className="overflow-hidden rounded-xl border border-dc-border bg-dc-bg/85 p-3">
                 <div className="mb-2 flex items-center justify-between text-[11px] font-mono text-dc-muted">
@@ -653,7 +855,6 @@ export function ServerAssemblyModal({
                 </div>
               </div>
 
-              {/* Live compatibility checklist */}
               <div className="rounded-xl border border-dc-border bg-dc-bg/70 p-3">
                 <div className="mb-2 text-xs font-semibold text-dc-text">
                   {t('assembly.compatibility', undefined, game.locale)}
@@ -687,36 +888,46 @@ export function ServerAssemblyModal({
               </div>
             </div>
 
-            {/* Column 3: Component picker */}
             <div className="flex flex-col gap-2.5 lg:col-span-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-dc-text">
                   {t(`slot.${activeSlot}`, undefined, game.locale)}
                 </h3>
-                {countMeta && selectedPartId && (
-                  <div className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/80 p-0.5">
-                    <span className="px-1.5 text-[10px] text-dc-muted">
-                      {t('assembly.quantity', undefined, game.locale)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCountDelta(-1)}
-                      className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <span className="w-6 text-center font-mono text-xs font-semibold tabular-nums text-dc-text">
-                      {spec[countMeta.key]}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleCountDelta(1)}
-                      className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
+                <div className="flex items-center gap-2">
+                  <label className="flex items-center gap-1 text-[10px] text-dc-muted">
+                    <input
+                      type="checkbox"
+                      checked={hideUnavailable}
+                      onChange={(e) => setHideUnavailable(e.target.checked)}
+                      className="rounded border-dc-border bg-dc-bg accent-dc-compute"
+                    />
+                    {t('availability.hideUnavailable', undefined, game.locale)}
+                  </label>
+                  {countMeta && selectedPartId && (
+                    <div className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-bg/80 p-0.5">
+                      <span className="px-1.5 text-[10px] text-dc-muted">
+                        {t('assembly.quantity', undefined, game.locale)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCountDelta(-1)}
+                        className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="w-6 text-center font-mono text-xs font-semibold tabular-nums text-dc-text">
+                        {spec[countMeta.key]}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCountDelta(1)}
+                        className="flex h-6 w-6 items-center justify-center rounded bg-dc-surface text-dc-text hover:bg-dc-active"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-1">
@@ -743,20 +954,28 @@ export function ServerAssemblyModal({
                   </button>
                 )}
 
-                {slotParts.map((part) => {
+                {rankedSlotParts.map(({ part, availability }) => {
                   const selected = selectedPartId === part.id;
-                  const stock = game.inventory[part.id] ?? 0;
+                  const disabled = availability.status === 'disabled';
                   const chips = getComponentSpecsLine(part, game.locale);
 
                   return (
                     <button
                       key={part.id}
                       type="button"
-                      onClick={() => handleSelectPart(part.id)}
+                      disabled={disabled && !selected}
+                      onClick={() => {
+                        if (disabled) return;
+                        handleSelectPart(part.id);
+                      }}
                       className={`w-full rounded-lg border p-2.5 text-left transition ${
-                        selected
-                          ? 'border-dc-compute bg-dc-compute/15 text-dc-text ring-1 ring-dc-compute/40'
-                          : 'border-dc-border bg-dc-bg/70 text-dc-text hover:border-dc-compute/40 hover:bg-dc-active/70'
+                        disabled
+                          ? 'cursor-not-allowed border-dc-border/50 bg-dc-bg/40 opacity-50 grayscale-[40%]'
+                          : selected
+                            ? 'border-dc-compute bg-dc-compute/15 text-dc-text ring-1 ring-dc-compute/40'
+                            : availability.status === 'warning'
+                              ? 'border-dc-energy/40 bg-dc-energy/10 text-dc-text'
+                              : 'border-dc-border bg-dc-bg/70 text-dc-text hover:border-dc-compute/40 hover:bg-dc-active/70'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
@@ -770,10 +989,10 @@ export function ServerAssemblyModal({
                         </div>
                         <div className="shrink-0 text-right font-mono">
                           <div className="text-xs font-semibold text-dc-money">
-                            {formatCurrencyEUR(part.priceEur, game.locale)}
+                            {formatCurrencyEUR(availability.effectivePriceEur, game.locale)}
                           </div>
                           <div className="text-[10px] text-dc-muted">
-                            {t('common.stock', { count: stock }, game.locale)}
+                            {t('common.stock', { count: availability.ownedQty }, game.locale)}
                           </div>
                         </div>
                       </div>
@@ -786,6 +1005,18 @@ export function ServerAssemblyModal({
                             {chip}
                           </span>
                         ))}
+                        {availability.reasons.map((reason, idx) => (
+                          <span
+                            key={`${reason.code}_${idx}`}
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                              availability.status === 'warning'
+                                ? 'border-dc-energy/50 bg-dc-energy/15 text-dc-energy'
+                                : 'border-dc-danger/40 bg-dc-danger/10 text-dc-danger'
+                            }`}
+                          >
+                            {formatAvailabilityReason(reason, game.locale)}
+                          </span>
+                        ))}
                       </div>
                     </button>
                   );
@@ -794,7 +1025,6 @@ export function ServerAssemblyModal({
             </div>
           </div>
 
-          {/* Footer stats + actions */}
           <div className="flex flex-col gap-3 rounded-xl border border-dc-border bg-dc-bg/85 p-3.5">
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
               <div className="rounded-lg border border-dc-border/80 bg-dc-surface/80 px-3 py-2">
@@ -803,6 +1033,9 @@ export function ServerAssemblyModal({
                 </span>
                 <span className="font-mono text-sm font-semibold tabular-nums text-dc-energy">
                   {evalResult.stats.loadWatts} W
+                  {!isEditMode && quantity > 1
+                    ? ` · ${t('assembly.powerDelta', { watts: evalResult.stats.loadWatts * quantity }, game.locale)}`
+                    : ''}
                 </span>
               </div>
               <div className="rounded-lg border border-dc-border/80 bg-dc-surface/80 px-3 py-2">
@@ -839,13 +1072,42 @@ export function ServerAssemblyModal({
               </div>
               <div className="col-span-2 rounded-lg border border-dc-border/80 bg-dc-surface/80 px-3 py-2 sm:col-span-1">
                 <span className="block text-[10px] text-dc-muted">
-                  {t('assembly.stat.cost', undefined, game.locale)}
+                  {quantity > 1
+                    ? t('assembly.batchCost', undefined, game.locale)
+                    : t('assembly.stat.cost', undefined, game.locale)}
                 </span>
                 <span className="font-mono text-sm font-semibold tabular-nums text-dc-money">
-                  {formatCurrencyEUR(evalResult.stats.buildCostEur, game.locale)}
+                  {formatCurrencyEUR(missingPartsCost, game.locale)}
+                </span>
+                <span className="block font-mono text-[10px] text-dc-muted">
+                  {t('assembly.inventoryDeduction', { count: inventoryUsedCount }, game.locale)}
                 </span>
               </div>
             </div>
+
+            {(softWarnings.length > 0 || liquidIssue) && (
+              <div className="flex flex-wrap gap-1.5">
+                {softWarnings.map((warning) => (
+                  <span
+                    key={warning.code}
+                    className="rounded border border-dc-energy/40 bg-dc-energy/10 px-2 py-1 text-[10px] text-dc-energy"
+                  >
+                    {formatSoftWarningLabel(warning, game.locale)}
+                  </span>
+                ))}
+                {liquidIssue && (
+                  <span className="rounded border border-dc-danger/40 bg-dc-danger/10 px-2 py-1 text-[10px] text-dc-danger">
+                    {t('compat.requiresLiquidCooling', undefined, game.locale)}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {!readiness.ok && readiness.blockingReasonCode && (
+              <p className="text-[11px] text-dc-danger">
+                {t(readiness.blockingReasonCode, readiness.blockingParams, game.locale)}
+              </p>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2.5">
@@ -863,23 +1125,9 @@ export function ServerAssemblyModal({
                       onChange={(e) => setTargetRackId(e.target.value)}
                       className="rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-xs text-dc-text outline-none focus:border-dc-compute"
                     >
-                      <option value={AUTO_FLOOR_TARGET}>
-                        {t('assembly.autoPlaceFloorOption', undefined, game.locale)}
-                      </option>
-                      {game.racks.map((rack) => {
-                        const used =
-                          engines.cluster?.getRackUsedUnits(game, rack.id) ??
-                          getRackUsedUnitsPreview(game, rack.id);
-                        return (
-                          <option key={rack.id} value={rack.id}>
-                            {isFloorStandRack(rack)
-                              ? `${t('hardware.floorSpotLabel', undefined, game.locale)} (${rack.label})`
-                              : rack.label}{' '}
-                            ({used}/{rack.capacityU}U)
-                          </option>
-                        );
-                      })}
+                      {renderRackOptions(selectedChassis, quantity)}
                     </select>
+                    {quantityStepper}
                     <label className="flex items-center gap-1.5 text-xs text-dc-muted">
                       <input
                         type="checkbox"
@@ -945,11 +1193,7 @@ export function ServerAssemblyModal({
                 </button>
                 <button
                   type="button"
-                  disabled={
-                    !evalResult.valid ||
-                    (!isEditMode && !isAutoFloorTarget && !selectedRack) ||
-                    !canAfford
-                  }
+                  disabled={!canAssemble}
                   onClick={handleAssemble}
                   className="flex items-center gap-1.5 rounded-lg bg-dc-money px-4 py-2 text-xs font-semibold text-dc-bg transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
                 >
@@ -957,7 +1201,9 @@ export function ServerAssemblyModal({
                   <span>
                     {isEditMode
                       ? t('assembly.saveChanges', undefined, game.locale)
-                      : t('assembly.assembleButton', undefined, game.locale)}
+                      : quantity > 1
+                        ? t('assembly.bulkAssemble', { n: quantity }, game.locale)
+                        : t('assembly.assembleButton', undefined, game.locale)}
                   </span>
                 </button>
               </div>
