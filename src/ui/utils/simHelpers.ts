@@ -429,13 +429,12 @@ export function getPlayerPriceIndex(state: GameState): number {
   return getApiPricingTier(best.priceTier).priceIndex;
 }
 
-/** Slice 0 omitted roomShort keys for metro-dc / campus-hq; fall back to facility names. */
 export const FACILITY_ROOM_SHORT_KEY: Record<FacilityId, string> = {
   garage: 'facilityCard.roomShort.garage',
   'nave-b1': 'facilityCard.roomShort.naveB1',
   'office-c': 'facilityCard.roomShort.officeC',
-  'metro-dc': 'facility.metroDc.name',
-  'campus-hq': 'facility.campusHq.name',
+  'metro-dc': 'facilityCard.roomShort.metroDc',
+  'campus-hq': 'facilityCard.roomShort.campusHq',
 };
 
 const RACK_OBJECT_TYPES: ReadonlySet<string> = new Set([

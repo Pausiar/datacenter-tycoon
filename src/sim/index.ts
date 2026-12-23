@@ -4,6 +4,7 @@ export * from './rng';
 export * from './initialState';
 export * from './notifications';
 export * from './compatibility';
+export * from './availability';
 export * from './cluster';
 export * from './grid';
 export * from './physics';
@@ -20,6 +21,7 @@ export {
   moveObject,
   findFreeFloorTile,
   ensureFloorStandForServer,
+  cloneRack,
 } from './grid';
 export { takeLoan, repayLoanEarly } from './economy';
 export { reassignContractModel, evaluateContractHealth } from './inference';

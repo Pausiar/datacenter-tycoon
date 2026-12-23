@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, type ComponentType } from 'react';
 import type { StoreApi, UseBoundStore } from 'zustand';
 import type { IsoViewportProps, RenderOverlayMode, ServerCutawayCanvasProps, TileCoord } from '@/render';
 import { loadAutosavedGameState } from '@/save/storage';
+import { computeCloneRackQuote } from '@/sim/availability';
 import type {
   ClusterEngine,
   CompatibilityEngine,
@@ -18,6 +19,7 @@ import {
 import {
   GameEnginesContext,
   GameStoreContext,
+  getActiveGameStore,
   setActiveGameStore,
   useGameStore,
 } from './store/GameStoreContext';
@@ -106,6 +108,8 @@ function GameShellInner({
   const tutorialOpen = useGameStore((s) => s.tutorialOpen);
   const overlayMode = useGameStore((s) => s.overlayMode);
   const inspectedEventId = useGameStore((s) => s.inspectedEventId);
+  const cloningRackId = useGameStore((s) => s.cloningRackId);
+  const cloneCopyInference = useGameStore((s) => s.cloneCopyInference);
 
   const stepSimulation = useGameStore((s) => s.stepSimulation);
   const setSpeed = useGameStore((s) => s.setSpeed);
@@ -120,6 +124,7 @@ function GameShellInner({
   const dispatchAction = useGameStore((s) => s.dispatchAction);
   const openServerAssembly = useGameStore((s) => s.openServerAssembly);
   const flushAutosave = useGameStore((s) => s.flushAutosave);
+  const cancelCloningRack = useGameStore((s) => s.cancelCloningRack);
 
   const prevSpeedRef = useRef<1 | 2 | 4>(1);
   useEffect(() => {
@@ -215,7 +220,7 @@ function GameShellInner({
       } else if (e.key === '3') {
         setSpeed(4);
       } else if (e.key === 'r' || e.key === 'R') {
-        if (movingItemId || (buildMode && buildTool === 'place')) {
+        if (movingItemId || cloningRackId || (buildMode && buildTool === 'place')) {
           e.preventDefault();
           rotateBuildObject();
         } else if (selectedGridItemId) {
@@ -243,6 +248,8 @@ function GameShellInner({
           }
         } else if (activeModal !== 'none') {
           closeModal();
+        } else if (cloningRackId) {
+          cancelCloningRack();
         } else if (movingItemId) {
           setMovingItemId(null);
         } else if (buildMode) {
@@ -264,6 +271,8 @@ function GameShellInner({
     selectedGridItemId,
     tutorialOpen,
     rotateBuildObject,
+    cloningRackId,
+    cancelCloningRack,
     activeModal,
     activeModalEvent,
     game.events.pendingModalEventId,
@@ -285,6 +294,39 @@ function GameShellInner({
   const showPowerOverlay = !buildMode && overlayMode === 'power';
 
   const handleTileClick = (tile: TileCoord) => {
+    if (cloningRackId) {
+      const ok = dispatchAction({
+        type: 'CLONE_RACK',
+        sourceRackId: cloningRackId,
+        targetFacilityId: game.activeFacilityId,
+        gridX: tile.x,
+        gridY: tile.y,
+        rotation: buildRotation,
+        buyMissingParts: true,
+        copyInferenceAssignments: cloneCopyInference,
+      });
+      const store = getActiveGameStore()?.getState();
+      if (!ok) {
+        if (store?.lastErrorCode === 'error.insufficientFunds') {
+          cancelCloningRack();
+        }
+        return;
+      }
+      const nextGame = store?.game;
+      if (nextGame) {
+        const quote = computeCloneRackQuote(
+          nextGame,
+          cloningRackId,
+          nextGame.activeFacilityId,
+          true,
+        );
+        if (!quote.ok || nextGame.economy.balanceEur < quote.totalCostEur) {
+          cancelCloningRack();
+        }
+      }
+      return;
+    }
+
     if (movingItemId) {
       const fac = game.facilities[game.activeFacilityId];
       const movingItem = fac?.gridItems.find((g) => g.id === movingItemId);
@@ -372,6 +414,8 @@ function GameShellInner({
               }
               buildRotation={buildRotation}
               demolishMode={buildMode && buildTool === 'demolish'}
+              cloningRackId={cloningRackId}
+              cloneBuyMissingParts={true}
               canPlaceObject={gridEngine?.canPlaceObject}
               canMoveObject={gridEngine?.canMoveObject}
               onTileClick={handleTileClick}

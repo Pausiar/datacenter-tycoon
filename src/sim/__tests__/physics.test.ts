@@ -46,7 +46,11 @@ describe('PhysicsEngine (power, PUE, temperature, throttling, wear)', () => {
 
   it('applies reduced idle wear multiplier to idle servers', () => {
     let state = createInitialGameState({ seed: 58 });
-    state = { ...state, economy: { ...state.economy, balanceEur: 50000 } };
+    state = {
+      ...state,
+      economy: { ...state.economy, balanceEur: 50000 },
+      research: { ...state.research, unlockedNodeIds: ['hw_rack_architecture'] },
+    };
     state = applyAction(state, {
       type: 'ASSEMBLE_SERVER',
       name: 'IDLE-1',
@@ -65,7 +69,11 @@ describe('PhysicsEngine (power, PUE, temperature, throttling, wear)', () => {
 
   it('respects PUE floor of 1.10 and converges room temperature under heat load', () => {
     let state = createInitialGameState({ seed: 55 });
-    state = { ...state, economy: { ...state.economy, balanceEur: 50000 } };
+    state = {
+      ...state,
+      economy: { ...state.economy, balanceEur: 50000 },
+      research: { ...state.research, unlockedNodeIds: ['hw_rack_architecture'] },
+    };
 
     // Place a Rack 12U and build a hot 4U server in Garage (passive cooling is only 2.5 kW)
     state = applyAction(state, {
@@ -111,6 +119,7 @@ describe('PhysicsEngine (power, PUE, temperature, throttling, wear)', () => {
     state = {
       ...state,
       economy: { ...state.economy, balanceEur: 50000 },
+      research: { ...state.research, unlockedNodeIds: ['hw_rack_architecture'] },
       facilities: {
         ...state.facilities,
         garage: {
@@ -141,7 +150,11 @@ describe('PhysicsEngine (power, PUE, temperature, throttling, wear)', () => {
 
   it('faults servers at wear 100 and supports repair and preventive maintenance', () => {
     let state = createInitialGameState({ seed: 57 });
-    state = { ...state, economy: { ...state.economy, balanceEur: 50000 } };
+    state = {
+      ...state,
+      economy: { ...state.economy, balanceEur: 50000 },
+      research: { ...state.research, unlockedNodeIds: ['hw_rack_architecture'] },
+    };
     state = applyAction(state, {
       type: 'ASSEMBLE_SERVER',
       name: 'WEAR-1',
