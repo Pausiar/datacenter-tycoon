@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react';
 import { getFacilityDefById, getPlaceableById } from '@/data/facilities';
+import { computeCloneRackQuote } from '@/sim/availability';
 import type { GameState, GridItem, GridObjectType, GridRotation, PlaceableObjectType } from '@/sim/types';
 import { CanvasRenderer } from './CanvasRenderer';
 import {
@@ -94,6 +95,14 @@ function orientWallRotation(
   return rotation;
 }
 
+function findRackGridItem(state: GameState, rackId: string): GridItem | null {
+  for (const facility of Object.values(state.facilities)) {
+    const item = facility.gridItems.find((i) => i.rackId === rackId);
+    if (item) return item;
+  }
+  return null;
+}
+
 function checkMoveValidLocal(
   state: GameState,
   item: GridItem,
@@ -154,6 +163,9 @@ export function IsoViewport({
   demolishMode,
   canPlaceObject,
   canMoveObject,
+  cloningRackId = null,
+  cloneBuyMissingParts = true,
+  canCloneRack,
   onTileClick,
   onItemSelect,
   onHoverTileChange,
@@ -205,6 +217,9 @@ export function IsoViewport({
     showPowerOverlay,
     canPlaceObject,
     canMoveObject,
+    cloningRackId,
+    cloneBuyMissingParts,
+    canCloneRack,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -223,6 +238,9 @@ export function IsoViewport({
     showPowerOverlay,
     canPlaceObject,
     canMoveObject,
+    cloningRackId,
+    cloneBuyMissingParts,
+    canCloneRack,
     onTileClick,
     onItemSelect,
     onHoverTileChange,
@@ -298,7 +316,57 @@ export function IsoViewport({
         ? facility.gridItems.find((i) => i.id === latest.movingItemId) ?? null
         : null;
 
-      if (movingItem && hovered && !latest.demolishMode) {
+      if (latest.cloningRackId && hovered && !latest.demolishMode) {
+        const sourceItem = findRackGridItem(latest.state, latest.cloningRackId);
+        const sourceRack = latest.state.racks.find((r) => r.id === latest.cloningRackId);
+        const objectType = (sourceItem?.objectType ?? sourceRack?.objectType ?? 'rack_12u') as PlaceableObjectType;
+        const objDef = getPlaceableById(objectType);
+        const quote = computeCloneRackQuote(
+          latest.state,
+          latest.cloningRackId,
+          latest.state.activeFacilityId,
+          latest.cloneBuyMissingParts,
+        );
+        const affordable = latest.state.economy.balanceEur >= quote.totalCostEur;
+        const previewRot = latest.buildRotation;
+        const canPlace = latest.canCloneRack
+          ? latest.canCloneRack(
+              latest.state,
+              latest.cloningRackId,
+              latest.state.activeFacilityId,
+              hovered.x,
+              hovered.y,
+              previewRot,
+            ).ok
+          : latest.canPlaceObject
+            ? latest.canPlaceObject(
+                latest.state,
+                latest.state.activeFacilityId,
+                objectType,
+                hovered.x,
+                hovered.y,
+                previewRot,
+              ).ok
+            : checkPlacementValidLocal(
+                latest.state,
+                objectType,
+                hovered.x,
+                hovered.y,
+                previewRot,
+              );
+        buildPreview = {
+          objectType,
+          gridX: hovered.x,
+          gridY: hovered.y,
+          rotation: previewRot,
+          valid: Boolean(sourceItem || sourceRack) && quote.ok && affordable && canPlace,
+          mode: 'clone_rack',
+          width: sourceItem?.width ?? objDef?.width,
+          height: sourceItem?.height ?? objDef?.height,
+          corporate: getFacilityDefById(latest.state.activeFacilityId).theme === 'corporate',
+          cloneServerCount: quote.serverCount,
+        };
+      } else if (movingItem && hovered && !latest.demolishMode) {
         const previewRot = orientWallRotation(
           movingItem.objectType,
           hovered.x,
@@ -462,7 +530,7 @@ export function IsoViewport({
     const latest = latestRef.current;
     const hit = rendererRef.current.hitTest(pt.x, pt.y, latest.state, cameraRef.current);
 
-    if ((latest.movingItemId || latest.buildObjectType) && !latest.demolishMode) {
+    if ((latest.movingItemId || latest.buildObjectType || latest.cloningRackId) && !latest.demolishMode) {
       if (hit.tile) {
         latest.onTileClick?.(hit.tile);
       }
@@ -535,9 +603,9 @@ export function IsoViewport({
     ? 'cursor-grabbing'
     : demolishMode
       ? 'cursor-crosshair'
-      : movingItemId
+        : movingItemId
         ? 'cursor-move'
-        : buildObjectType
+        : buildObjectType || cloningRackId
           ? 'cursor-cell'
           : 'cursor-grab';
 

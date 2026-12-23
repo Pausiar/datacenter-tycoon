@@ -16,17 +16,11 @@ import {
   formatTempC,
   t,
 } from '@/i18n';
-import type { FacilityId } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
+import { FACILITY_ROOM_SHORT_KEY } from '../utils/simHelpers';
 import { ModalShell } from './ModalShell';
 import { StatBar } from './StatBar';
-
-const ROOM_SHORT_KEY: Record<FacilityId, string> = {
-  garage: 'facilityCard.roomShort.garage',
-  'nave-b1': 'facilityCard.roomShort.naveB1',
-  'office-c': 'facilityCard.roomShort.officeC',
-};
 
 export function FacilitiesPanel() {
   const game = useGameStore((s) => s.game);
@@ -48,6 +42,7 @@ export function FacilitiesPanel() {
         >
           {FACILITY_DEFINITIONS.map((def) => {
             const inst = game.facilities[def.id];
+            if (!inst) return null;
             const isActive = game.activeFacilityId === def.id;
             const outage = inst.telemetry.powerOutageActive;
             return (
@@ -66,7 +61,7 @@ export function FacilitiesPanel() {
               >
                 {!inst.unlocked && <Lock className="h-3 w-3" />}
                 {outage && <ZapOff className="h-3 w-3 text-dc-danger" />}
-                <span>{t(ROOM_SHORT_KEY[def.id], undefined, game.locale)}</span>
+                <span>{t(FACILITY_ROOM_SHORT_KEY[def.id], undefined, game.locale)}</span>
               </button>
             );
           })}
@@ -76,6 +71,7 @@ export function FacilitiesPanel() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
         {FACILITY_DEFINITIONS.map((def) => {
           const inst = game.facilities[def.id];
+          if (!inst) return null;
           const isActive = game.activeFacilityId === def.id;
           const tel = inst.telemetry;
           const affordable = game.economy.balanceEur >= def.purchaseCostEur;
@@ -109,6 +105,9 @@ export function FacilitiesPanel() {
                           {t('facilities.current', undefined, game.locale)}
                         </span>
                       )}
+                      <span className="rounded bg-dc-active px-2 py-0.5 font-mono text-[10px] text-dc-muted">
+                        {t('common.tier', { tier: def.tier }, game.locale)}
+                      </span>
                       {!inst.unlocked && (
                         <span className="flex items-center gap-1 rounded bg-dc-active px-2 py-0.5 text-[10px] text-dc-muted">
                           <Lock className="h-3 w-3" />
@@ -146,13 +145,27 @@ export function FacilitiesPanel() {
                     <span className="block text-[9px] uppercase text-dc-muted">
                       {t('facilities.connectivity', undefined, game.locale)}
                     </span>
-                    <span className="font-semibold text-dc-compute">{def.connectivityGbps} Gbps</span>
+                    <span className="font-semibold text-dc-compute">
+                      {t('facilities.connectivityGbps', { gbps: def.connectivityGbps }, game.locale)}
+                    </span>
                   </div>
                   <div className="rounded-lg border border-dc-border/70 bg-dc-surface p-2">
                     <span className="block text-[9px] uppercase text-dc-muted">
                       {t('facilities.passiveCooling', undefined, game.locale)}
                     </span>
                     <span className="font-semibold text-dc-money">{def.passiveCoolingKw} kW</span>
+                  </div>
+                  <div className="rounded-lg border border-dc-border/70 bg-dc-surface p-2">
+                    <span className="block text-[9px] uppercase text-dc-muted">
+                      {t('facilities.powerLimit', undefined, game.locale)}
+                    </span>
+                    <span className="font-semibold text-dc-energy">{def.baseMaxPowerKw} kW</span>
+                  </div>
+                  <div className="rounded-lg border border-dc-border/70 bg-dc-surface p-2">
+                    <span className="block text-[9px] uppercase text-dc-muted">
+                      {t('clients.activeContracts', undefined, game.locale)}
+                    </span>
+                    <span className="font-semibold text-dc-text">+{def.maxContractsBonus}</span>
                   </div>
                 </div>
 
@@ -179,6 +192,20 @@ export function FacilitiesPanel() {
                           {Math.round(tel.throttleFactor * 100)}%
                         </span>
                       </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                      <span className={tel.fiberThrottled ? 'text-dc-energy' : 'text-dc-muted'}>
+                        {t(
+                          'facilities.fiberUtilization',
+                          { pct: Math.round(tel.fiberUtilizationPct ?? 0) },
+                          game.locale,
+                        )}
+                      </span>
+                      {tel.fiberThrottled && (
+                        <span className="rounded bg-dc-energy/20 px-1.5 py-0.5 text-[10px] font-semibold text-dc-energy">
+                          {t('facilities.fiberThrottled', undefined, game.locale)}
+                        </span>
+                      )}
                     </div>
 
                     {/* UPS Backup & Assigned Staff */}
@@ -288,11 +315,23 @@ export function FacilitiesPanel() {
                           { cost: formatCurrencyEUR(def.purchaseCostEur, game.locale) },
                           game.locale,
                         )
-                      : t(
-                          'facilities.buyFacility',
-                          { cost: formatCurrencyEUR(def.purchaseCostEur, game.locale) },
-                          game.locale,
-                        )}
+                      : def.id === 'metro-dc'
+                        ? t(
+                            'facilities.unlockMetroDc',
+                            { cost: formatCurrencyEUR(def.purchaseCostEur, game.locale) },
+                            game.locale,
+                          )
+                        : def.id === 'campus-hq'
+                          ? t(
+                              'facilities.unlockCampusHq',
+                              { cost: formatCurrencyEUR(def.purchaseCostEur, game.locale) },
+                              game.locale,
+                            )
+                          : t(
+                              'facilities.buyFacility',
+                              { cost: formatCurrencyEUR(def.purchaseCostEur, game.locale) },
+                              game.locale,
+                            )}
                   </button>
                 )}
               </div>

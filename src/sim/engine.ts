@@ -1,5 +1,6 @@
 import { getComponentById } from '@/data/components';
 import { getPlaceableById } from '@/data/facilities';
+import { evaluateBuildReadiness, getEffectiveComponentPrice } from './availability';
 import { getRackUsedUnits, getServerRackUnits } from './cluster';
 import {
   calculateMissingParts,
@@ -26,13 +27,13 @@ import {
 } from './economy';
 import {
   dismissEventModal,
-  getActiveEventModifiers,
   resolveEvent,
   setEventsEnabled,
   stepEventsDaily,
   stepEventsTick,
 } from './events';
 import {
+  cloneRack,
   ensureFloorStandForServer,
   moveObject,
   placeObject,
@@ -42,8 +43,11 @@ import {
 import {
   acceptContract,
   allocateServerWorkload,
+  batchSetServerWorkload,
   reassignContractModel,
+  resyncInferenceAssignments,
   setModelPriceTier,
+  setServerInferenceAssignments,
   settleDailyContracts,
   stepInference,
 } from './inference';
@@ -52,7 +56,6 @@ import { maintainServer, repairServer, stepFacilityPhysics } from './physics';
 import {
   cancelResearch,
   generateSyntheticDataset,
-  getResearchModifiers,
   hasResearch,
   startResearch,
   stepResearchTick,
@@ -105,8 +108,6 @@ function resolveMissingPartsCost(
   state: GameState,
   missing: ReturnType<typeof calculateMissingParts>['missing'],
 ): { ok: true; costEur: number } | { ok: false; errorCode: string; errorParams?: Record<string, string | number> } {
-  const eventMods = getActiveEventModifiers(state);
-  const researchMods = getResearchModifiers(state);
   let missingCostEur = 0;
 
   for (const entry of missing) {
@@ -121,9 +122,7 @@ function resolveMissingPartsCost(
         errorParams: { nodeId: comp.requiresResearchId },
       };
     }
-    const slotMult = eventMods.componentPriceMultipliers[comp.slot] ?? 1;
-    const gpuMult = comp.slot === 'gpu' ? Math.max(slotMult, eventMods.gpuPriceMult) : slotMult;
-    missingCostEur += comp.priceEur * gpuMult * (1 - researchMods.bulkComponentDiscount) * entry.quantity;
+    missingCostEur += getEffectiveComponentPrice(state, comp) * entry.quantity;
   }
 
   return { ok: true, costEur: roundTo(missingCostEur, 2) };
@@ -141,8 +140,14 @@ function assembleServer(
     saveAsTemplate?: boolean;
     templateName?: string;
     buyMissingParts?: boolean;
+    quantity?: number;
   },
 ): ActionResult {
+  const quantity = Math.max(1, Math.floor(params.quantity ?? 1));
+  if (quantity > 1) {
+    return assembleServersBulk(state, { ...params, quantity });
+  }
+
   const facility = state.facilities[params.facilityId];
   if (!facility || !facility.unlocked) {
     return { state, ok: false, errorCode: 'error.facilityLocked' };
@@ -284,6 +289,65 @@ function assembleServer(
   });
 
   return { state: nextState, ok: true };
+}
+
+function assembleServersBulk(
+  state: GameState,
+  params: {
+    name: string;
+    spec: ServerBuildSpec;
+    rackId: string;
+    facilityId: FacilityId;
+    autoPlaceOnFloor?: boolean;
+    templateId: string | null;
+    saveAsTemplate?: boolean;
+    templateName?: string;
+    buyMissingParts?: boolean;
+    quantity: number;
+  },
+): ActionResult {
+  const readiness = evaluateBuildReadiness(state, params.spec, {
+    targetRackId: params.autoPlaceOnFloor ? null : params.rackId,
+    targetFacilityId: params.facilityId,
+    quantity: params.quantity,
+    buyMissingParts: Boolean(params.buyMissingParts),
+  });
+  if (!readiness.ok) {
+    return {
+      state,
+      ok: false,
+      errorCode: readiness.blockingReasonCode ?? 'error.invalidBuild',
+      errorParams: readiness.blockingParams,
+    };
+  }
+
+  let working = state;
+  const baseName = params.name.trim();
+  for (let i = 0; i < params.quantity; i++) {
+    const result = assembleServer(working, {
+      ...params,
+      quantity: 1,
+      name:
+        i === 0
+          ? params.name
+          : baseName
+            ? `${baseName}-${String(i + 1).padStart(2, '0')}`
+            : '',
+      saveAsTemplate: i === 0 ? params.saveAsTemplate : false,
+      templateName: i === 0 ? params.templateName : undefined,
+    });
+    if (!result.ok) {
+      return {
+        state,
+        ok: false,
+        errorCode: result.errorCode,
+        errorParams: result.errorParams,
+      };
+    }
+    working = result.state;
+  }
+
+  return { state: working, ok: true };
 }
 
 function modifyServerParts(
@@ -644,7 +708,7 @@ function disassembleServer(state: GameState, serverId: string): ActionResult {
     params: { name: server.name },
   });
 
-  return { state: nextState, ok: true };
+  return { state: resyncInferenceAssignments(nextState), ok: true };
 }
 
 export function stepTick(state: GameState): GameState {
@@ -756,6 +820,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         saveAsTemplate: action.saveAsTemplate,
         templateName: action.templateName,
         buyMissingParts: action.buyMissingParts,
+        quantity: action.quantity,
       });
 
     case 'DUPLICATE_FROM_TEMPLATE': {
@@ -772,6 +837,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         autoPlaceOnFloor: action.autoPlaceOnFloor,
         templateId: tpl.id,
         buyMissingParts: action.buyMissingParts,
+        quantity: action.quantity,
       });
     }
 
@@ -828,7 +894,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
         server && sellResult.state.facilities[server.facilityId]?.unlocked
           ? stepFacilityPhysics(sellResult.state, server.facilityId).state
           : sellResult.state;
-      return { state: nextState, ok: true };
+      return { state: resyncInferenceAssignments(nextState), ok: true };
     }
 
     case 'REPAIR_SERVER':
@@ -839,6 +905,24 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
 
     case 'ASSIGN_SERVER_WORKLOAD':
       return allocateServerWorkload(state, action.serverId, action.workload, action.projectId);
+
+    case 'SET_SERVER_INFERENCE_ASSIGNMENTS':
+      return setServerInferenceAssignments(state, action.serverId, action.assignments);
+
+    case 'BATCH_SET_SERVER_WORKLOAD':
+      return batchSetServerWorkload(state, action.serverIds, action.workload, action.projectId);
+
+    case 'CLONE_RACK':
+      return cloneRack(
+        state,
+        action.sourceRackId,
+        action.targetFacilityId,
+        action.gridX,
+        action.gridY,
+        action.rotation,
+        action.buyMissingParts,
+        action.copyInferenceAssignments ?? false,
+      );
 
     case 'PLACE_OBJECT': {
       const def = getPlaceableById(action.objectType);
@@ -937,7 +1021,7 @@ export function applyAction(state: GameState, action: GameAction): ActionResult 
       const discardResult = discardModel(state, action.modelId);
       if (!discardResult.ok) return discardResult;
       return {
-        state: recalculateMarketShares(discardResult.state),
+        state: resyncInferenceAssignments(recalculateMarketShares(discardResult.state)),
         ok: true,
       };
     }

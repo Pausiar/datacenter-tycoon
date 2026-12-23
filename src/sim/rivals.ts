@@ -4,10 +4,60 @@ import { SIM_CONSTANTS } from './contracts';
 import type { RivalsEngine } from './contracts';
 import { pushNotification, roundTo } from './notifications';
 import { randomInt, randomRange } from './rng';
-import type { GameState, MarketHistoryPoint, RivalId, RivalState } from './types';
+import type {
+  AIModelProject,
+  AISpecialty,
+  GameState,
+  MarketHistoryPoint,
+  RivalId,
+  RivalState,
+} from './types';
 
 function computeScore(quality: number, priceIndex: number, reputation: number): number {
   return quality * 0.65 + (100 - priceIndex) * 0.15 + reputation * 0.2;
+}
+
+function modelQuality(model: AIModelProject): number {
+  return model.finalQuality?.overall ?? model.estimatedQuality.overall;
+}
+
+function computePlayerPortfolioScore(publishedModels: AIModelProject[]): {
+  quality: number;
+  priceIndex: number;
+} {
+  const bestOverall = publishedModels.reduce((best, current) =>
+    modelQuality(current) > modelQuality(best) ? current : best,
+  );
+
+  const specialties: AISpecialty[] = ['conversational', 'coding', 'reasoning'];
+  const specialtyBests: number[] = [];
+  let slaHealthySpecialties = 0;
+  for (const specialty of specialties) {
+    const inSpecialty = publishedModels.filter((model) => model.specialty === specialty);
+    if (inSpecialty.length === 0) continue;
+    const best = inSpecialty.reduce((acc, current) =>
+      modelQuality(current) > modelQuality(acc) ? current : acc,
+    );
+    specialtyBests.push(modelQuality(best));
+    if (best.slaRatio >= 0.85) slaHealthySpecialties += 1;
+  }
+
+  const avgSpecialty =
+    specialtyBests.length > 0
+      ? specialtyBests.reduce((acc, value) => acc + value, 0) / specialtyBests.length
+      : modelQuality(bestOverall);
+  const breadthBonus = slaHealthySpecialties >= 2 ? 2 * (slaHealthySpecialties - 1) : 0;
+  const quality = 0.55 * modelQuality(bestOverall) + 0.45 * avgSpecialty + breadthBonus;
+
+  const weightSum = publishedModels.reduce((acc, model) => acc + Math.max(1, modelQuality(model)), 0);
+  const priceIndex =
+    publishedModels.reduce(
+      (acc, model) =>
+        acc + getApiPricingTier(model.priceTier).priceIndex * Math.max(1, modelQuality(model)),
+      0,
+    ) / Math.max(1, weightSum);
+
+  return { quality, priceIndex };
 }
 
 export function softmaxShares(scores: number[], temperature: number): number[] {
@@ -36,20 +86,12 @@ export function softmaxShares(scores: number[], temperature: number): number[] {
 
 export function recalculateMarketShares(state: GameState): GameState {
   const publishedModels = state.models.filter((m) => m.status === 'published');
-  const bestPlayerModel =
-    publishedModels.length > 0
-      ? publishedModels.reduce((best, current) => {
-          const bestQ = best.finalQuality?.overall ?? best.estimatedQuality.overall;
-          const curQ = current.finalQuality?.overall ?? current.estimatedQuality.overall;
-          return curQ > bestQ ? current : best;
-        })
-      : null;
 
   const rivalScores = state.rivals.map((r) =>
     computeScore(r.quality, r.priceIndex, r.reputation),
   );
 
-  if (!bestPlayerModel) {
+  if (publishedModels.length === 0) {
     const shares = softmaxShares(rivalScores, SIM_CONSTANTS.SOFTMAX_TEMPERATURE);
     return {
       ...state,
@@ -63,10 +105,8 @@ export function recalculateMarketShares(state: GameState): GameState {
     };
   }
 
-  const playerQuality =
-    bestPlayerModel.finalQuality?.overall ?? bestPlayerModel.estimatedQuality.overall;
-  const playerPriceIndex = getApiPricingTier(bestPlayerModel.priceTier).priceIndex;
-  const playerScore = computeScore(playerQuality, playerPriceIndex, state.reputation);
+  const portfolio = computePlayerPortfolioScore(publishedModels);
+  const playerScore = computeScore(portfolio.quality, portfolio.priceIndex, state.reputation);
 
   const shares = softmaxShares(
     [...rivalScores, playerScore],

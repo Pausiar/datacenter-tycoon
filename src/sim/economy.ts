@@ -2,19 +2,55 @@ import { getComponentById } from '@/data/components';
 import { getDatasetById } from '@/data/datasets';
 import { getFacilityDefById } from '@/data/facilities';
 import { computeLoanTerms, getLoanOfferById, isLoanOfferEligible } from '@/data/loans';
+import { getEffectiveComponentPrice, getEffectiveDatasetPrice } from './availability';
 import { SIM_CONSTANTS } from './contracts';
 import type { EconomyEngine } from './contracts';
 import { getActiveEventModifiers } from './events';
 import { pushNotification, roundTo } from './notifications';
-import { getResearchModifiers, hasResearch } from './research';
-import { computeDailyPayrollEur, getDataScientistDatasetDiscount } from './staff';
+import { getResearchModifiers, hasResearch, isDatasetUnlockedByResearch } from './research';
+import { computeDailyPayrollEur } from './staff';
 import type {
   ActionResult,
   ActiveLoan,
   DailyFinanceRecord,
   FacilityId,
+  GameFlags,
   GameState,
 } from './types';
+
+const FACILITY_UNLOCK_FLAGS: Partial<Record<FacilityId, keyof GameFlags>> = {
+  'nave-b1': 'secondFacilityUnlocked',
+  'office-c': 'thirdFacilityUnlocked',
+  'metro-dc': 'metroDcUnlocked',
+  'campus-hq': 'campusHqUnlocked',
+};
+
+const T4_GPU_MAINTENANCE_EXTRA_RATE = 0.0004;
+const T5_GPU_MAINTENANCE_EXTRA_RATE = 0.0008;
+
+function computeDailyAutoMaintenanceEur(state: GameState): number {
+  let total = 0;
+  for (const server of state.servers) {
+    if (server.status === 'faulted') continue;
+    total += server.stats.buildCostEur * state.economy.maintenanceDailyRate;
+
+    const gpu = getComponentById(server.spec.gpuId);
+    if (!gpu || gpu.slot !== 'gpu') continue;
+    const gpuCount = Math.max(0, Math.floor(server.spec.gpuCount || 0));
+    if (gpu.tier >= 5) {
+      total += gpu.priceEur * gpuCount * T5_GPU_MAINTENANCE_EXTRA_RATE;
+    } else if (gpu.tier >= 4) {
+      total += gpu.priceEur * gpuCount * T4_GPU_MAINTENANCE_EXTRA_RATE;
+    }
+  }
+  return roundTo(total, 2);
+}
+
+function unlockFlagsForFacility(facilityId: FacilityId): Partial<GameFlags> {
+  const flagKey = FACILITY_UNLOCK_FLAGS[facilityId];
+  if (!flagKey) return {};
+  return { [flagKey]: true };
+}
 
 function emptyDayAccumulator() {
   return {
@@ -118,13 +154,7 @@ export function closeMonthEconomy(state: GameState): GameState {
 export function closeDayEconomy(state: GameState): GameState {
   const acc = state.economy.dayAccumulator;
 
-  const activeHardwareValueEur = state.servers
-    .filter((s) => s.status !== 'faulted')
-    .reduce((sum, s) => sum + s.stats.buildCostEur, 0);
-  const dailyAutoMaintenanceEur = roundTo(
-    activeHardwareValueEur * state.economy.maintenanceDailyRate,
-    2,
-  );
+  const dailyAutoMaintenanceEur = computeDailyAutoMaintenanceEur(state);
   const dailyPayrollEur = computeDailyPayrollEur(state);
 
   let dailyLoanInstallmentsEur = 0;
@@ -276,11 +306,7 @@ export function buyComponent(
     };
   }
 
-  const eventMods = getActiveEventModifiers(state);
-  const researchMods = getResearchModifiers(state);
-  const slotMult = eventMods.componentPriceMultipliers[comp.slot] ?? 1;
-  const gpuMult = comp.slot === 'gpu' ? Math.max(slotMult, eventMods.gpuPriceMult) : slotMult;
-  const unitPrice = comp.priceEur * gpuMult * (1 - researchMods.bulkComponentDiscount);
+  const unitPrice = getEffectiveComponentPrice(state, comp);
   const totalCost = roundTo(unitPrice * qty, 2);
   if (state.economy.balanceEur < totalCost) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
@@ -392,12 +418,12 @@ export function buyDataset(state: GameState, datasetId: string): ActionResult {
     return { state, ok: false, errorCode: 'error.invalidComponent' };
   }
 
-  if (dataset.requiresResearchId && !hasResearch(state, dataset.requiresResearchId)) {
+  if (!isDatasetUnlockedByResearch(state, datasetId)) {
     return {
       state,
       ok: false,
       errorCode: 'error.researchLocked',
-      errorParams: { nodeId: dataset.requiresResearchId },
+      errorParams: { nodeId: dataset.requiresResearchId ?? datasetId },
     };
   }
 
@@ -405,8 +431,7 @@ export function buyDataset(state: GameState, datasetId: string): ActionResult {
     return { state, ok: false, errorCode: 'error.alreadyOwned' };
   }
 
-  const discount = getDataScientistDatasetDiscount(state);
-  const effectivePrice = roundTo(dataset.priceEur * (1 - discount), 2);
+  const effectivePrice = getEffectiveDatasetPrice(state, dataset);
   if (state.economy.balanceEur < effectivePrice) {
     return { state, ok: false, errorCode: 'error.insufficientFunds' };
   }
@@ -514,8 +539,7 @@ export function buyFacility(state: GameState, facilityId: FacilityId): ActionRes
     },
     flags: {
       ...state.flags,
-      secondFacilityUnlocked: facilityId === 'nave-b1' ? true : state.flags.secondFacilityUnlocked,
-      thirdFacilityUnlocked: facilityId === 'office-c' ? true : state.flags.thirdFacilityUnlocked,
+      ...unlockFlagsForFacility(facilityId),
     },
   };
 

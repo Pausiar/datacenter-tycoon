@@ -534,19 +534,19 @@ function buildRealisticV1Save() {
   };
 }
 
-describe('save/migrations v1 -> v2 -> v3', () => {
-  it('migrates a realistic v1 MVP save to schemaVersion 3 cleanly without losing data', () => {
-    expect(SCHEMA_VERSION).toBe(3);
-    expect(APP_VERSION).toBe('0.3.0');
+describe('save/migrations v1 -> v2 -> v3 -> v4', () => {
+  it('migrates a realistic v1 MVP save to schemaVersion 4 cleanly without losing data', () => {
+    expect(SCHEMA_VERSION).toBe(4);
+    expect(APP_VERSION).toBe('0.4.0');
 
     const v1Payload = buildRealisticV1Save();
     const res = importSaveJson(JSON.stringify(v1Payload));
     expect(res.ok).toBe(true);
     if (!res.ok) return;
 
-    expect(res.value.schemaVersion).toBe(3);
+    expect(res.value.schemaVersion).toBe(4);
     const s = res.value.state;
-    expect(s.schemaVersion).toBe(3);
+    expect(s.schemaVersion).toBe(4);
 
     // Core v1 data preserved
     expect(s.companyName).toBe('Iberia AI Garage');
@@ -556,6 +556,13 @@ describe('save/migrations v1 -> v2 -> v3', () => {
     expect(s.facilities['nave-b1'].unlocked).toBe(false);
     expect(s.servers).toHaveLength(1);
     expect(s.servers[0].id).toBe('srv_1');
+    expect(s.servers[0].inferenceAssignments).toEqual([
+      { modelId: 'mdl_1', vramGb: 4, weightPct: 100 },
+    ]);
+    expect(s.facilities['metro-dc'].unlocked).toBe(false);
+    expect(s.facilities['campus-hq'].unlocked).toBe(false);
+    expect(s.flags.metroDcUnlocked).toBe(false);
+    expect(s.flags.campusHqUnlocked).toBe(false);
     expect(s.racks).toHaveLength(1);
     expect(s.templates).toHaveLength(1);
     expect(s.models).toHaveLength(1);
@@ -574,6 +581,8 @@ describe('save/migrations v1 -> v2 -> v3', () => {
       ...s.facilities.garage.gridItems,
       ...s.facilities['nave-b1'].gridItems,
       ...s.facilities['office-c'].gridItems,
+      ...s.facilities['metro-dc'].gridItems,
+      ...s.facilities['campus-hq'].gridItems,
     ].map((i) => i.id);
     expect(new Set(allGridIds).size).toBe(allGridIds.length);
     expect(s.nextIds.gridItem).toBe(12);
@@ -677,7 +686,7 @@ describe('save/migrations v1 -> v2 -> v3', () => {
     if (!migrated.ok) return;
 
     const s = migrated.value.state;
-    expect(s.schemaVersion).toBe(3);
+    expect(s.schemaVersion).toBe(4);
     expect(s.economy.activeLoans).toEqual([]);
     expect(s.economy.dayAccumulator.loanPaymentEur).toBe(0);
     expect(s.nextIds.loan).toBe(1);
@@ -699,7 +708,50 @@ describe('save/migrations v1 -> v2 -> v3', () => {
     expect(res.ok).toBe(false);
   });
 
-  it('is idempotent when re-run on already-migrated v3 state', () => {
+  it('migrates a v3 save to v4, injecting metro-dc/campus-hq and inferenceAssignments', () => {
+    const first = migrateSaveEnvelope(buildRealisticV1Save());
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    const v3Raw = structuredClone(first.value) as unknown as Record<string, unknown>;
+    v3Raw.schemaVersion = 3;
+    v3Raw.appVersion = '0.3.0';
+    const v3State = v3Raw.state as Record<string, unknown>;
+    v3State.schemaVersion = 3;
+    const facilities = v3State.facilities as Record<string, unknown>;
+    delete facilities['metro-dc'];
+    delete facilities['campus-hq'];
+    const flags = v3State.flags as Record<string, unknown>;
+    delete flags.metroDcUnlocked;
+    delete flags.campusHqUnlocked;
+    const servers = v3State.servers as Array<Record<string, unknown>>;
+    delete servers[0].inferenceAssignments;
+    servers[0].workload = 'inference';
+    servers[0].assignedProjectId = 'mdl_1';
+
+    const migrated = migrateSaveEnvelope(v3Raw);
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    const s = migrated.value.state;
+    expect(s.schemaVersion).toBe(4);
+    expect(s.companyName).toBe('Iberia AI Garage');
+    expect(s.economy.balanceEur).toBe(18450.5);
+    expect(s.facilities['metro-dc']).toBeDefined();
+    expect(s.facilities['campus-hq']).toBeDefined();
+    expect(s.facilities['metro-dc'].unlocked).toBe(false);
+    expect(s.facilities['campus-hq'].unlocked).toBe(false);
+    expect(s.flags.metroDcUnlocked).toBe(false);
+    expect(s.flags.campusHqUnlocked).toBe(false);
+    expect(s.servers[0].assignedProjectId).toBe('mdl_1');
+    expect(s.servers[0].inferenceAssignments).toEqual([
+      { modelId: 'mdl_1', vramGb: 4, weightPct: 100 },
+    ]);
+    expect(s.facilities.garage.telemetry.fiberUtilizationPct).toBe(0);
+    expect(s.facilities.garage.telemetry.fiberThrottled).toBe(false);
+  });
+
+  it('is idempotent when re-run on already-migrated v4 state', () => {
     const first = migrateSaveEnvelope(buildRealisticV1Save());
     expect(first.ok).toBe(true);
     if (!first.ok) return;

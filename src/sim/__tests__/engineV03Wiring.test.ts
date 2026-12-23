@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   canMoveObject,
+  cloneRack,
   createInitialGameState,
   discardModel,
   ensureFloorStandForServer,
+  evaluateBuildReadiness,
   evaluateContractHealth,
   findFreeFloorTile,
   moveObject,
@@ -59,6 +61,8 @@ describe('Slice 2A sim engine wiring (v0.3)', () => {
     expect(typeof reassignContractModel).toBe('function');
     expect(typeof evaluateContractHealth).toBe('function');
     expect(typeof discardModel).toBe('function');
+    expect(typeof cloneRack).toBe('function');
+    expect(typeof evaluateBuildReadiness).toBe('function');
   });
 
   it('wires MOVE_OBJECT and preserves mounted servers while refreshing telemetry', () => {

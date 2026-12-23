@@ -1,13 +1,16 @@
+import { getModelSizeConfig } from '@/data/clients';
+import { FACILITY_DEFINITIONS } from '@/data/facilities';
 import { RIVAL_DEFINITIONS } from '@/data/rivals';
 import { SIM_CONSTANTS, SIM_SCHEMA_VERSION } from '@/sim/contracts';
 import {
+  createFacilityInstanceFromDef,
   createOfficeCFacilityInstance,
   generateDeterministicCandidates,
 } from '@/sim/initialState';
-import type { GameState, RivalId, RngState, SaveEnvelope } from '@/sim/types';
+import type { AIModelSize, FacilityId, GameState, RivalId, RngState, SaveEnvelope } from '@/sim/types';
 
 export const SCHEMA_VERSION = SIM_SCHEMA_VERSION;
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
 
 export type ValidationResult<T> =
   | { ok: true; value: T }
@@ -374,9 +377,110 @@ function migrateV2ToV3(rawState: Record<string, unknown>): Record<string, unknow
   };
 }
 
+function inferenceVramForModel(
+  models: unknown[],
+  modelId: string,
+): number {
+  for (const raw of models) {
+    if (!isPlainObject(raw) || raw.id !== modelId) continue;
+    const size = raw.size;
+    if (
+      size === '1B' ||
+      size === '3B' ||
+      size === '7B' ||
+      size === '13B' ||
+      size === '30B' ||
+      size === '70B' ||
+      size === '120B'
+    ) {
+      return getModelSizeConfig(size as AIModelSize).inferenceVramGb;
+    }
+  }
+  return 4;
+}
+
+function migrateV3ToV4(rawState: Record<string, unknown>): Record<string, unknown> {
+  const rawFacilities = isPlainObject(rawState.facilities) ? { ...rawState.facilities } : {};
+  const rawNextIds = isPlainObject(rawState.nextIds) ? { ...rawState.nextIds } : {};
+  const rawFlags = isPlainObject(rawState.flags) ? { ...rawState.flags } : {};
+  const rawModels = Array.isArray(rawState.models) ? rawState.models : [];
+
+  const maxExistingItemNum = getMaxItemNumber(rawFacilities);
+  const rawNextGridItem = isFiniteNumber(rawNextIds.gridItem)
+    ? Math.floor(rawNextIds.gridItem)
+    : 1;
+  const nextItemId = Math.max(rawNextGridItem, maxExistingItemNum + 1);
+
+  for (const def of FACILITY_DEFINITIONS) {
+    const existing = rawFacilities[def.id];
+    if (!isPlainObject(existing)) {
+      rawFacilities[def.id] = createFacilityInstanceFromDef(def.id) as unknown as Record<
+        string,
+        unknown
+      >;
+    } else {
+      const telemetry = isPlainObject(existing.telemetry) ? existing.telemetry : {};
+      rawFacilities[def.id] = {
+        ...existing,
+        telemetry: {
+          ...telemetry,
+          fiberUtilizationPct: isFiniteNumber(telemetry.fiberUtilizationPct)
+            ? telemetry.fiberUtilizationPct
+            : 0,
+          fiberThrottled:
+            typeof telemetry.fiberThrottled === 'boolean' ? telemetry.fiberThrottled : false,
+        },
+      };
+    }
+  }
+
+  const rawServers = Array.isArray(rawState.servers) ? rawState.servers : [];
+  const servers = rawServers.map((rawServer) => {
+    if (!isPlainObject(rawServer)) return rawServer;
+    if (Array.isArray(rawServer.inferenceAssignments) && rawServer.inferenceAssignments.length > 0) {
+      return rawServer;
+    }
+    const workload = rawServer.workload;
+    const assignedProjectId =
+      typeof rawServer.assignedProjectId === 'string' ? rawServer.assignedProjectId : null;
+    if (workload === 'inference' && assignedProjectId) {
+      return {
+        ...rawServer,
+        inferenceAssignments: [
+          {
+            modelId: assignedProjectId,
+            vramGb: inferenceVramForModel(rawModels, assignedProjectId),
+            weightPct: 100,
+          },
+        ],
+      };
+    }
+    return { ...rawServer, inferenceAssignments: [] };
+  });
+
+  return {
+    ...rawState,
+    schemaVersion: 4,
+    facilities: rawFacilities,
+    servers,
+    nextIds: {
+      ...rawNextIds,
+      gridItem: nextItemId,
+    },
+    flags: {
+      ...rawFlags,
+      metroDcUnlocked:
+        typeof rawFlags.metroDcUnlocked === 'boolean' ? rawFlags.metroDcUnlocked : false,
+      campusHqUnlocked:
+        typeof rawFlags.campusHqUnlocked === 'boolean' ? rawFlags.campusHqUnlocked : false,
+    },
+  };
+}
+
 const MIGRATIONS: Record<number, MigrationFn> = {
   1: migrateV1ToV2,
   2: migrateV2ToV3,
+  3: migrateV3ToV4,
 };
 
 export function validateGameState(value: unknown): ValidationResult<GameState> {
@@ -414,10 +518,10 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
     return { ok: false, error: 'Invalid clock state' };
   }
 
+  const knownFacilityIds = FACILITY_DEFINITIONS.map((def) => def.id);
   if (
-    value.activeFacilityId !== 'garage' &&
-    value.activeFacilityId !== 'nave-b1' &&
-    value.activeFacilityId !== 'office-c'
+    typeof value.activeFacilityId !== 'string' ||
+    !knownFacilityIds.includes(value.activeFacilityId as FacilityId)
   ) {
     return { ok: false, error: 'Invalid activeFacilityId' };
   }
@@ -426,12 +530,10 @@ export function validateGameState(value: unknown): ValidationResult<GameState> {
     return { ok: false, error: 'Invalid facilities object' };
   }
 
-  if (
-    !isPlainObject(value.facilities.garage) ||
-    !isPlainObject(value.facilities['nave-b1']) ||
-    !isPlainObject(value.facilities['office-c'])
-  ) {
-    return { ok: false, error: 'Missing required facilities (garage, nave-b1, office-c)' };
+  for (const def of FACILITY_DEFINITIONS) {
+    if (!isPlainObject(value.facilities[def.id])) {
+      return { ok: false, error: `Missing required facility (${def.id})` };
+    }
   }
 
   if (!isPlainObject(value.economy) || !isFiniteNumber(value.economy.balanceEur)) {

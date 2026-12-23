@@ -23,16 +23,17 @@ export const COMPONENT_SLOTS: readonly ComponentSlot[] = [
   'network',
 ] as const;
 
-export type FormFactor = 'TOWER' | 'RACK_2U' | 'RACK_4U';
-export type CpuSocket = 'AMX5' | 'SP6';
-export type MemoryType = 'DDR5' | 'DDR5_ECC';
+export type FormFactor = 'TOWER' | 'RACK_1U' | 'RACK_2U' | 'RACK_4U' | 'RACK_6U' | 'RACK_8U';
+export type CpuSocket = 'AMX5' | 'SP6' | 'SP7' | 'SXM_FABRIC';
+export type MemoryType = 'DDR5' | 'DDR5_ECC' | 'HBM_UNIFIED';
+export type CoolingKind = 'air' | 'liquid' | 'immersion';
 
 export interface HardwareComponent {
   id: string;
   slot: ComponentSlot;
   brand: string;
   name: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4 | 5;
   priceEur: number;
   idleWatts: number;
   loadWatts: number;
@@ -57,6 +58,8 @@ export interface HardwareComponent {
   coolingCapacityWatts?: number;
   bandwidthGbps?: number;
   integratedNicGbps?: number;
+  coolingKind?: CoolingKind;
+  requiresLiquidCooling?: boolean;
   requiresResearchId?: string;
 }
 
@@ -109,6 +112,12 @@ export interface CompatibilityResult {
 export type ServerWorkload = 'idle' | 'training' | 'inference';
 export type ServerHealthStatus = 'ok' | 'throttled' | 'faulted';
 
+export interface ServerInferenceAssignment {
+  modelId: string;
+  vramGb: number;
+  weightPct: number;
+}
+
 export interface ServerTemplate {
   id: string;
   name: string;
@@ -127,6 +136,7 @@ export interface ServerInstance {
   stats: ServerComputedStats;
   workload: ServerWorkload;
   assignedProjectId: string | null;
+  inferenceAssignments: ServerInferenceAssignment[];
   wear: number;
   status: ServerHealthStatus;
   createdAtDay: number;
@@ -137,7 +147,8 @@ export type RackObjectType =
   | 'workbench_rack'
   | 'rack_12u'
   | 'rack_24u'
-  | 'rack_42u';
+  | 'rack_42u'
+  | 'rack_48u_hd';
 
 export interface RackInstance {
   id: string;
@@ -165,7 +176,9 @@ export interface ClusterGroup {
   avgStorageReadGbps: number;
 }
 
-export type FacilityId = 'garage' | 'nave-b1' | 'office-c';
+export type FacilityId = 'garage' | 'nave-b1' | 'office-c' | 'metro-dc' | 'campus-hq';
+
+export type FacilityTheme = 'garage' | 'industrial' | 'corporate' | 'colocation' | 'hyperscale';
 
 export type PlaceableObjectType =
   | 'floor_stand'
@@ -173,12 +186,15 @@ export type PlaceableObjectType =
   | 'rack_12u'
   | 'rack_24u'
   | 'rack_42u'
+  | 'rack_48u_hd'
   | 'wall_extractor'
   | 'split_ac'
   | 'chiller_compact'
   | 'liquid_cooling_unit'
+  | 'cdu_cooling_unit'
   | 'ups_basic'
   | 'ups_industrial'
+  | 'ups_megawatt_bank'
   | 'founder_desk'
   | 'sofa_rug'
   | 'cardboard_boxes';
@@ -253,7 +269,9 @@ export interface FacilityDefinition {
   passiveCoolingKw: number;
   baseOverheadKw: number;
   ambientTempC: number;
-  theme: 'garage' | 'industrial' | 'corporate';
+  theme: FacilityTheme;
+  maxContractsBonus: number;
+  tier: 1 | 2 | 3 | 4 | 5;
   blockedTiles: Array<{ x: number; y: number }>;
 }
 
@@ -275,6 +293,8 @@ export interface FacilityTelemetry {
   upsBackupKw: number;
   upsAutonomyHours: number;
   powerOutageActive: boolean;
+  fiberUtilizationPct?: number;
+  fiberThrottled?: boolean;
 }
 
 export interface FacilityInstance {
@@ -288,7 +308,7 @@ export interface FacilityInstance {
 }
 
 export type AISpecialty = 'conversational' | 'coding' | 'reasoning';
-export type AIModelSize = '1B' | '3B' | '7B' | '13B' | '30B';
+export type AIModelSize = '1B' | '3B' | '7B' | '13B' | '30B' | '70B' | '120B';
 export type AITrainingPhase =
   | 'pretraining'
   | 'finetuning'
@@ -316,6 +336,7 @@ export interface ModelSizeConfig {
   size: AIModelSize;
   labelKey: string;
   minVramGb: number;
+  inferenceVramGb: number;
   requiredWorkTflopsH: number;
   setupCostEur: number;
   archBaseQuality: number;
@@ -382,7 +403,7 @@ export interface ClientPricingTierConfig {
 export interface ContractTemplate {
   id: string;
   clientName: string;
-  tier: 1 | 2 | 3 | 4;
+  tier: 1 | 2 | 3 | 4 | 5 | 6;
   requiredSpecialty: AISpecialty;
   minQuality: number;
   demandUnits: number;
@@ -403,7 +424,7 @@ export interface ActiveContract {
   id: string;
   templateId: string;
   clientName: string;
-  tier: 1 | 2 | 3 | 4;
+  tier: 1 | 2 | 3 | 4 | 5 | 6;
   requiredSpecialty: AISpecialty;
   minQuality: number;
   assignedModelId: string;
@@ -701,9 +722,12 @@ export interface ResearchEffect {
     | 'unlock_model_size'
     | 'unlock_action'
     | 'unlock_contract_tier'
+    | 'unlock_dataset'
     | 'idle_power_mult'
     | 'io_speed_mult'
     | 'training_vram_mult'
+    | 'inference_vram_mult'
+    | 'multi_model_overhead_mult'
     | 'training_speed_mult'
     | 'model_base_quality_bonus'
     | 'inference_efficiency_mult'
@@ -724,7 +748,7 @@ export interface ResearchEffect {
 export interface ResearchNodeDef {
   id: string;
   branch: ResearchBranch;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4 | 5;
   nameKey: string;
   descriptionKey: string;
   prereqIds: string[];
@@ -864,6 +888,8 @@ export interface GameFlags {
   secondFacilityUnlocked: boolean;
   thirdFacilityUnlocked: boolean;
   tutorialCompleted: boolean;
+  metroDcUnlocked?: boolean;
+  campusHqUnlocked?: boolean;
 }
 
 export interface GameState {
@@ -919,6 +945,7 @@ export type GameAction =
       saveAsTemplate?: boolean;
       templateName?: string;
       buyMissingParts?: boolean;
+      quantity?: number;
     }
   | {
       type: 'DUPLICATE_FROM_TEMPLATE';
@@ -928,6 +955,7 @@ export type GameAction =
       autoPlaceOnFloor?: boolean;
       name?: string;
       buyMissingParts?: boolean;
+      quantity?: number;
     }
   | {
       type: 'MODIFY_SERVER_PARTS';
@@ -951,6 +979,27 @@ export type GameAction =
       serverId: string;
       workload: ServerWorkload;
       projectId: string | null;
+    }
+  | {
+      type: 'SET_SERVER_INFERENCE_ASSIGNMENTS';
+      serverId: string;
+      assignments: Array<{ modelId: string; weightPct: number }>;
+    }
+  | {
+      type: 'BATCH_SET_SERVER_WORKLOAD';
+      serverIds: string[];
+      workload: ServerWorkload;
+      projectId: string | null;
+    }
+  | {
+      type: 'CLONE_RACK';
+      sourceRackId: string;
+      targetFacilityId: FacilityId;
+      gridX: number;
+      gridY: number;
+      rotation: GridRotation;
+      buyMissingParts: boolean;
+      copyInferenceAssignments?: boolean;
     }
   | {
       type: 'PLACE_OBJECT';

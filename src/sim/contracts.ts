@@ -18,7 +18,7 @@ import type {
   ServerBuildSpec,
 } from './types';
 
-export const SIM_SCHEMA_VERSION = 3;
+export const SIM_SCHEMA_VERSION = 4;
 
 export const SIM_CONSTANTS = {
   TICKS_PER_HOUR: 6,

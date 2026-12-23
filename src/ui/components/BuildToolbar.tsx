@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Armchair,
   Box,
+  Copy,
   Fan,
   LayoutGrid,
   MousePointer2,
@@ -15,9 +16,12 @@ import {
 } from 'lucide-react';
 import { PLACEABLE_OBJECTS, getPlaceableById } from '@/data';
 import { formatCurrencyEUR, formatPowerKw, t } from '@/i18n';
+import { computeCloneRackQuote } from '@/sim/availability';
+import { hasResearch, isObjectUnlockedByResearch } from '@/sim/research';
 import type { GridRotation, PlaceableObjectDef, PlaceableObjectType } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
+import { isRackObjectType } from '../utils/simHelpers';
 
 type CategoryFilter = 'all' | PlaceableObjectDef['category'];
 
@@ -46,6 +50,8 @@ export function BuildToolbar() {
   const buildRotation = useGameStore((s) => s.buildRotation);
   const selectedGridItemId = useGameStore((s) => s.selectedGridItemId);
   const movingItemId = useGameStore((s) => s.movingItemId);
+  const cloningRackId = useGameStore((s) => s.cloningRackId);
+  const cloneCopyInference = useGameStore((s) => s.cloneCopyInference);
 
   const setBuildMode = useGameStore((s) => s.setBuildMode);
   const setBuildTool = useGameStore((s) => s.setBuildTool);
@@ -53,6 +59,9 @@ export function BuildToolbar() {
   const setMovingItemId = useGameStore((s) => s.setMovingItemId);
   const rotateBuildObject = useGameStore((s) => s.rotateBuildObject);
   const dispatchAction = useGameStore((s) => s.dispatchAction);
+  const startCloningRack = useGameStore((s) => s.startCloningRack);
+  const cancelCloningRack = useGameStore((s) => s.cancelCloningRack);
+  const setCloneCopyInference = useGameStore((s) => s.setCloneCopyInference);
 
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
@@ -70,18 +79,27 @@ export function BuildToolbar() {
     ? Math.round(selectedItemDef.priceEur * game.economy.hardwareResaleFactor * 100) / 100
     : 0;
   const isSelectedFree = !selectedItemDef || selectedItemDef.priceEur === 0;
+  const selectedRackId = selectedItem?.rackId ?? null;
+  const canCloneSelected = Boolean(
+    selectedRackId && selectedItem && isRackObjectType(selectedItem.objectType),
+  );
   const showSelectedActionBar =
-    Boolean(selectedItem && !selectedItem.fixed && !movingItemId);
+    Boolean(selectedItem && !selectedItem.fixed && !movingItemId && !cloningRackId);
+
+  const cloneQuote = useMemo(() => {
+    if (!cloningRackId) return null;
+    return computeCloneRackQuote(game, cloningRackId, facilityId, true);
+  }, [cloningRackId, game, facilityId]);
 
   const activeRotationDisplay: GridRotation =
-    movingItemId || buildTool === 'place'
+    movingItemId || buildTool === 'place' || Boolean(cloningRackId)
       ? buildRotation
       : selectedItem
         ? selectedItem.rotation
         : buildRotation;
 
   const handleRotateButton = () => {
-    if (movingItemId || buildTool === 'place') {
+    if (movingItemId || buildTool === 'place' || cloningRackId) {
       rotateBuildObject();
       return;
     }
@@ -126,7 +144,6 @@ export function BuildToolbar() {
 
   return (
     <div className="pointer-events-auto mx-auto flex max-w-[96vw] flex-col gap-2 rounded-xl border border-dc-energy/50 bg-dc-surface/95 p-2.5 shadow-2xl shadow-black/60 backdrop-blur-md">
-      {/* Top tool bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-dc-border pb-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="rounded bg-dc-energy/20 px-2 py-0.5 text-[11px] font-semibold text-dc-energy">
@@ -136,7 +153,7 @@ export function BuildToolbar() {
             type="button"
             onClick={() => setBuildTool('select')}
             className={`flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
-              buildTool === 'select' && !movingItemId
+              buildTool === 'select' && !movingItemId && !cloningRackId
                 ? 'border-dc-compute/60 bg-dc-compute/20 text-dc-compute'
                 : 'border-dc-border bg-dc-bg/60 text-dc-muted hover:text-dc-text'
             }`}
@@ -200,7 +217,10 @@ export function BuildToolbar() {
           </div>
           <button
             type="button"
-            onClick={() => setBuildMode(false)}
+            onClick={() => {
+              cancelCloningRack();
+              setBuildMode(false);
+            }}
             className="flex items-center gap-1 rounded-md border border-dc-border bg-dc-bg/60 px-2 py-1 text-xs text-dc-muted transition hover:border-dc-danger/50 hover:text-dc-text"
           >
             <X className="h-3.5 w-3.5" />
@@ -209,7 +229,6 @@ export function BuildToolbar() {
         </div>
       </div>
 
-      {/* Category tabs on smaller screens */}
       <div className="flex items-center gap-1 overflow-x-auto md:hidden">
         {categoryTabs.map((cat) => (
           <button
@@ -227,7 +246,68 @@ export function BuildToolbar() {
         ))}
       </div>
 
-      {/* Active move banner */}
+      {cloningRackId && cloneQuote && (
+        <div className="flex flex-col gap-2 rounded-lg border border-dc-ai/50 bg-dc-ai/10 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-dc-ai">
+              <Copy className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-semibold">{t('clone.title', undefined, game.locale)}</span>
+              <span className="rounded bg-dc-ai/20 px-1.5 py-0.5 font-mono text-[10px]">
+                {t('clone.hudServers', { n: cloneQuote.serverCount }, game.locale)}
+              </span>
+            </div>
+            <span className="text-[10px] text-dc-muted">
+              {t('clone.stampHint', undefined, game.locale)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px] sm:grid-cols-3 lg:grid-cols-6">
+            <span>{t('clone.frameCost', { eur: formatCurrencyEUR(cloneQuote.frameCostEur, game.locale) }, game.locale)}</span>
+            <span>{t('clone.serverCount', { n: cloneQuote.serverCount }, game.locale)}</span>
+            <span>{t('clone.inventoryReused', { count: cloneQuote.partsFromInventory }, game.locale)}</span>
+            <span>{t('clone.missingParts', { eur: formatCurrencyEUR(cloneQuote.missingPartsCostEur, game.locale) }, game.locale)}</span>
+            <span className="font-semibold text-dc-money">
+              {t('clone.totalCost', { eur: formatCurrencyEUR(cloneQuote.totalCostEur, game.locale) }, game.locale)}
+            </span>
+            <span className="text-dc-energy">
+              {t('clone.powerDelta', { watts: cloneQuote.totalPowerWatts }, game.locale)}
+            </span>
+          </div>
+          {cloneQuote.hasInferenceServers && (
+            <label className="flex items-center gap-1.5 text-[11px] text-dc-text">
+              <input
+                type="checkbox"
+                checked={cloneCopyInference}
+                onChange={(e) => setCloneCopyInference(e.target.checked)}
+                className="rounded border-dc-border bg-dc-bg accent-dc-ai"
+              />
+              {t('clone.copyInference', undefined, game.locale)}
+            </label>
+          )}
+          {!cloneQuote.ok && cloneQuote.blockingReasonCode && (
+            <p className="text-[11px] text-dc-danger">
+              {t(cloneQuote.blockingReasonCode, undefined, game.locale)}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={rotateBuildObject}
+              className="flex items-center gap-1 rounded border border-dc-compute/50 bg-dc-compute/15 px-2 py-0.5 text-[11px] font-medium text-dc-compute hover:bg-dc-compute/25"
+            >
+              <RotateCw className="h-3 w-3" />
+              <span>{t('clone.rotateHint', undefined, game.locale)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => cancelCloningRack()}
+              className="rounded border border-dc-border bg-dc-bg/80 px-2 py-0.5 text-[11px] text-dc-muted hover:text-dc-text"
+            >
+              {t('clone.cancel', undefined, game.locale)}
+            </button>
+          </div>
+        </div>
+      )}
+
       {movingItemId && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dc-ai/50 bg-dc-ai/10 px-3 py-1.5 text-xs">
           <div className="flex items-center gap-2 text-dc-ai">
@@ -259,7 +339,6 @@ export function BuildToolbar() {
         </div>
       )}
 
-      {/* Selected placed object action bar */}
       {showSelectedActionBar && selectedItem && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dc-compute/50 bg-dc-compute/10 px-3 py-1.5 text-xs">
           <div className="flex min-w-0 items-center gap-2">
@@ -277,6 +356,16 @@ export function BuildToolbar() {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {canCloneSelected && selectedRackId && (
+              <button
+                type="button"
+                onClick={() => startCloningRack(selectedRackId)}
+                className="flex items-center gap-1 rounded-md border border-dc-ai/50 bg-dc-ai/15 px-2.5 py-1 text-[11px] font-medium text-dc-ai transition hover:bg-dc-ai/25"
+              >
+                <Copy className="h-3 w-3" />
+                <span>{t('build.cloneRackTool', undefined, game.locale)}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -352,13 +441,16 @@ export function BuildToolbar() {
         </div>
       )}
 
-      {/* Object palette */}
       <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5">
         {filteredObjects.map((obj) => {
           const allowed = obj.allowedFacilityIds.includes(facilityId);
+          const researchLocked =
+            Boolean(obj.requiresResearchId && !hasResearch(game, obj.requiresResearchId)) ||
+            !isObjectUnlockedByResearch(game, obj.id);
           const affordable = game.economy.balanceEur >= obj.priceEur;
+          const locked = !allowed || researchLocked;
           const active =
-            buildTool === 'place' && !movingItemId && selectedBuildObject === obj.id;
+            buildTool === 'place' && !movingItemId && !cloningRackId && selectedBuildObject === obj.id;
           const Icon = getObjectIcon(obj);
           const iconColor =
             obj.category === 'cooling'
@@ -370,17 +462,24 @@ export function BuildToolbar() {
                   : obj.id === 'floor_stand'
                     ? 'text-dc-money'
                     : 'text-dc-ai';
+          const researchName = obj.requiresResearchId
+            ? t(`research.${obj.requiresResearchId}.name`, undefined, game.locale)
+            : '';
 
           return (
             <button
               key={obj.id}
               type="button"
-              disabled={!allowed}
-              onClick={() => setSelectedBuildObject(obj.id)}
+              disabled={locked}
+              onClick={() => {
+                if (locked) return;
+                cancelCloningRack();
+                setSelectedBuildObject(obj.id);
+              }}
               title={t(obj.descriptionKey, undefined, game.locale)}
               className={`flex min-w-[138px] shrink-0 flex-col gap-1 rounded-lg border p-2 text-left transition ${
-                !allowed
-                  ? 'cursor-not-allowed border-dc-border/40 bg-dc-bg/30 opacity-45'
+                locked
+                  ? 'cursor-not-allowed border-dc-border/40 bg-dc-bg/30 opacity-45 grayscale-[40%]'
                   : active
                     ? 'border-dc-compute bg-dc-compute/15 text-dc-text ring-1 ring-dc-compute/40'
                     : 'border-dc-border bg-dc-bg/70 text-dc-text hover:border-dc-compute/40 hover:bg-dc-active/80'
@@ -427,6 +526,23 @@ export function BuildToolbar() {
                   </span>
                 )}
               </div>
+              {researchLocked && (
+                <span className="rounded border border-dc-danger/40 bg-dc-danger/10 px-1 py-0.5 font-mono text-[9px] text-dc-danger">
+                  {t('build.lockedResearch', { name: researchName || t('common.locked', undefined, game.locale) }, game.locale)}
+                </span>
+              )}
+              {!allowed && (
+                <span className="rounded border border-dc-border/60 bg-dc-surface px-1 py-0.5 font-mono text-[9px] text-dc-muted">
+                  {t('error.objectNotAllowed', undefined, game.locale)}
+                </span>
+              )}
+              {!affordable && obj.priceEur > 0 && !locked && (
+                <span className="font-mono text-[9px] text-dc-danger">
+                  {t('availability.needMore', {
+                    eur: formatCurrencyEUR(obj.priceEur - game.economy.balanceEur, game.locale),
+                  }, game.locale)}
+                </span>
+              )}
               {obj.powerDrawKw !== undefined && (
                 <span className="font-mono text-[9px] text-dc-energy">
                   {formatPowerKw(obj.powerDrawKw, game.locale)}

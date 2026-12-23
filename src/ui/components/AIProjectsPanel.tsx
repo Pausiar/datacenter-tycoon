@@ -19,11 +19,20 @@ import {
   formatVramGb,
   t,
 } from '@/i18n';
+import { evaluateServerSoftWarnings } from '@/sim/compatibility';
+import {
+  buildSyntheticDatasetDef,
+  isSyntheticDatasetId,
+} from '@/sim/research';
 import type {
   AIModelSize,
   AISpecialty,
   AITrainingPhase,
   ApiPriceTier,
+  DatasetDefinition,
+  GameState,
+  QualityBreakdown,
+  ServerInstance,
 } from '@/sim/types';
 import { useGameEngines, useGameStore } from '../store/GameStoreContext';
 import { tr } from '../utils/i18nHelper';
@@ -43,6 +52,118 @@ const PHASES: AITrainingPhase[] = [
   'publication',
 ];
 
+function idleNonFaultedIds(servers: ServerInstance[]): string[] {
+  return servers
+    .filter((s) => s.workload === 'idle' && s.status !== 'faulted')
+    .map((s) => s.id);
+}
+
+function specialtyFromSyntheticId(id: string): AISpecialty {
+  if (id.includes('coding')) return 'coding';
+  if (id.includes('conversational')) return 'conversational';
+  return 'reasoning';
+}
+
+function resolveDatasetDef(game: GameState, datasetId: string): DatasetDefinition | undefined {
+  const fromState = (
+    game as GameState & { syntheticDatasets?: DatasetDefinition[] }
+  ).syntheticDatasets?.find((d) => d.id === datasetId);
+  if (fromState) return fromState;
+  const staticDef = getDatasetById(datasetId);
+  if (staticDef) return staticDef;
+  if (isSyntheticDatasetId(datasetId)) {
+    return buildSyntheticDatasetDef(datasetId, specialtyFromSyntheticId(datasetId));
+  }
+  return undefined;
+}
+
+function listOwnedSyntheticDatasets(game: GameState): DatasetDefinition[] {
+  const fromState = (game as GameState & { syntheticDatasets?: DatasetDefinition[] })
+    .syntheticDatasets;
+  if (fromState && fromState.length > 0) {
+    return fromState;
+  }
+  return game.ownedDatasetIds
+    .filter((id) => isSyntheticDatasetId(id) && !getDatasetById(id))
+    .map((id) => buildSyntheticDatasetDef(id, specialtyFromSyntheticId(id)));
+}
+
+function estimateQualityForDataset(
+  size: AIModelSize,
+  specialty: AISpecialty,
+  dataset: DatasetDefinition | undefined,
+): QualityBreakdown {
+  if (!dataset || getDatasetById(dataset.id)) {
+    return estimateModelQualityPreview(size, specialty, dataset?.id ?? 'dataset_web_public');
+  }
+  const cfg = getModelSizeConfig(size);
+  const bonus =
+    dataset.specialtyBonus === specialty || dataset.specialtyBonus === 'general'
+      ? dataset.specialtyBonusPoints
+      : 0;
+  const overall = Math.max(
+    25,
+    Math.min(
+      96,
+      Math.round(
+        cfg.archBaseQuality + 14 * Math.log2(1 + dataset.sizeTb) * (dataset.quality / 100) + bonus,
+      ),
+    ),
+  );
+  const reasoningBias = specialty === 'reasoning' ? 6 : specialty === 'coding' ? 2 : -1;
+  const codingBias = specialty === 'coding' ? 7 : specialty === 'reasoning' ? 2 : -2;
+  const knowledgeBias = specialty === 'conversational' ? 5 : 1;
+  const efficiencyBias =
+    size === '1B' ? 12 : size === '3B' ? 6 : size === '7B' ? 0 : size === '70B' ? -8 : size === '120B' ? -10 : -5;
+  const clamp = (value: number) => Math.max(20, Math.min(99, value));
+  return {
+    overall,
+    reasoning: clamp(overall + reasoningBias),
+    coding: clamp(overall + codingBias),
+    knowledge: clamp(overall + knowledgeBias),
+    efficiency: clamp(overall + efficiencyBias),
+  };
+}
+
+function collectSoftBottleneckKeys(
+  servers: ServerInstance[],
+  dataset: DatasetDefinition | undefined,
+): string[] {
+  const keys = new Set<string>();
+  if (servers.length > 1) {
+    const minNic = Math.min(...servers.map((s) => s.stats.networkGbps));
+    if (minNic < 10 || (minNic < 100 && servers.length > 3) || minNic < 1) {
+      keys.add('hint.lowNicForMultiNode');
+    }
+  }
+  const totalStorageTb = servers.reduce((sum, s) => sum + s.stats.storageTb, 0);
+  if (dataset && servers.length > 0 && totalStorageTb < dataset.sizeTb * 1.5) {
+    keys.add('hint.nvmeStaging');
+  }
+  if (servers.some((s) => s.stats.vramGb > 0 && s.stats.ramGb < s.stats.vramGb * 0.5)) {
+    keys.add('hint.hostRam');
+    keys.add('hint.ramBelowHalfVram');
+  }
+  for (const server of servers) {
+    for (const warning of evaluateServerSoftWarnings(server.spec, server.stats)) {
+      if (warning.code === 'ramBelowHalfVram') keys.add('hint.ramBelowHalfVram');
+      if (warning.code === 'lowNicForMultiNode') keys.add('hint.lowNicForMultiNode');
+    }
+  }
+  return Array.from(keys);
+}
+
+function serverWorkloadBadge(
+  server: ServerInstance,
+  game: GameState,
+): string {
+  if (server.status === 'faulted') return t('health.faulted', undefined, game.locale);
+  if (server.workload === 'idle') return t('workload.idle', undefined, game.locale);
+  const model = game.models.find((m) => m.id === server.assignedProjectId);
+  const workload = t(`workload.${server.workload}`, undefined, game.locale);
+  return model ? `${workload} · ${model.name}` : workload;
+}
+
 export function AIProjectsPanel() {
   const game = useGameStore((s) => s.game);
   const closeModal = useGameStore((s) => s.closeModal);
@@ -59,10 +180,12 @@ export function AIProjectsPanel() {
     game.ownedDatasetIds[game.ownedDatasetIds.length - 1] ?? 'dataset_web_public',
   );
   const [selectedServerIds, setSelectedServerIds] = useState<string[]>(() =>
-    game.servers.filter((s) => s.status !== 'faulted').map((s) => s.id),
+    idleNonFaultedIds(game.servers),
   );
   const [publishTier, setPublishTier] = useState<ApiPriceTier>('standard');
   const [confirmDiscardId, setConfirmDiscardId] = useState<string | null>(null);
+  const [inferencePickerOpen, setInferencePickerOpen] = useState(false);
+  const [inferenceServerIds, setInferenceServerIds] = useState<string[]>([]);
   const logContainerRef = useRef<HTMLDivElement | null>(null);
   const autoFollowRef = useRef<boolean>(true);
   const prevModelIdRef = useRef<string | null>(null);
@@ -108,12 +231,27 @@ export function AIProjectsPanel() {
   };
 
   const sizeCfg = getModelSizeConfig(size);
+  const selectedDataset = resolveDatasetDef(game, datasetId);
+  const syntheticDatasets = listOwnedSyntheticDatasets(game);
+  const selectedTrainingServers = useMemo(
+    () =>
+      game.servers.filter((s) => selectedServerIds.includes(s.id) && s.status !== 'faulted'),
+    [game.servers, selectedServerIds],
+  );
+  const bottleneckKeys = useMemo(
+    () => collectSoftBottleneckKeys(selectedTrainingServers, selectedDataset),
+    [selectedTrainingServers, selectedDataset],
+  );
+
   const previewQuality = useMemo(() => {
+    if (selectedDataset?.isSynthetic) {
+      return estimateQualityForDataset(size, specialty, selectedDataset);
+    }
     return (
       engines.training?.estimateModelQuality?.(size, specialty, datasetId) ??
       estimateModelQualityPreview(size, specialty, datasetId)
     );
-  }, [engines.training, size, specialty, datasetId]);
+  }, [engines.training, size, specialty, datasetId, selectedDataset]);
 
   const assignedVram = useMemo(() => {
     return game.servers
@@ -152,6 +290,68 @@ export function AIProjectsPanel() {
     if (ok) {
       setCreating(false);
       setModelName(`JAMBO-${game.nextIds.model + 1}`);
+      setSelectedServerIds(
+        idleNonFaultedIds(game.servers).filter((id) => !selectedServerIds.includes(id)),
+      );
+    }
+  };
+
+  const assignIdleServersToPublished = (modelId: string, serverIds: string[]) => {
+    const ids = serverIds.filter((id) => {
+      const server = game.servers.find((s) => s.id === id);
+      return Boolean(server && server.workload === 'idle' && server.status !== 'faulted');
+    });
+    if (ids.length === 0) return;
+    const batched = dispatchAction({
+      type: 'BATCH_SET_SERVER_WORKLOAD',
+      serverIds: ids,
+      workload: 'inference',
+      projectId: modelId,
+    });
+    if (!batched) {
+      for (const serverId of ids) {
+        dispatchAction({
+          type: 'ASSIGN_SERVER_WORKLOAD',
+          serverId,
+          workload: 'inference',
+          projectId: modelId,
+        });
+      }
+    }
+  };
+
+  const addServersToInference = (modelId: string, serverIds: string[]) => {
+    const idleIds: string[] = [];
+    for (const serverId of serverIds) {
+      const server = game.servers.find((s) => s.id === serverId);
+      if (!server || server.status === 'faulted' || server.workload === 'training') continue;
+      if (server.workload === 'idle') {
+        idleIds.push(server.id);
+        continue;
+      }
+      if (server.workload !== 'inference') continue;
+      const existing = server.inferenceAssignments ?? [];
+      if (existing.some((a) => a.modelId === modelId) || server.assignedProjectId === modelId) {
+        continue;
+      }
+      const existingIds = [
+        ...existing.map((a) => a.modelId),
+        ...(server.assignedProjectId && existing.length === 0 ? [server.assignedProjectId] : []),
+      ];
+      const nextIds = Array.from(new Set([...existingIds, modelId]));
+      const base = Math.floor(100 / nextIds.length);
+      const assignments = nextIds.map((id, idx) => ({
+        modelId: id,
+        weightPct: idx === nextIds.length - 1 ? 100 - base * (nextIds.length - 1) : base,
+      }));
+      dispatchAction({
+        type: 'SET_SERVER_INFERENCE_ASSIGNMENTS',
+        serverId: server.id,
+        assignments,
+      });
+    }
+    if (idleIds.length > 0) {
+      assignIdleServersToPublished(modelId, idleIds);
     }
   };
 
@@ -329,7 +529,7 @@ export function AIProjectsPanel() {
                   <span className="mb-1.5 block text-xs text-dc-muted">
                     {t('ai.size', undefined, game.locale)}
                   </span>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
                     {MODEL_SIZE_CONFIGS.map((cfg) => {
                       const active = size === cfg.size;
                       const locked = Boolean(
@@ -356,6 +556,9 @@ export function AIProjectsPanel() {
                           <div className="mt-1 font-mono text-[10px] text-dc-ai">
                             {t('ai.minVram', { vram: cfg.minVramGb }, game.locale)}
                           </div>
+                          <div className="font-mono text-[10px] text-dc-muted">
+                            {t('ai.inferenceVram', { vram: cfg.inferenceVramGb }, game.locale)}
+                          </div>
                           <div className="font-mono text-[10px] text-dc-energy">
                             {formatCurrencyEUR(cfg.setupCostEur, game.locale)}
                           </div>
@@ -366,24 +569,65 @@ export function AIProjectsPanel() {
                 </div>
 
                 {/* Dataset selector */}
-                <label className="block text-xs text-dc-muted">
+                <div className="block text-xs text-dc-muted">
                   <span className="mb-1 block">{t('ai.dataset', undefined, game.locale)}</span>
-                  <select
-                    value={datasetId}
-                    onChange={(e) => setDatasetId(e.target.value)}
-                    className="w-full rounded-lg border border-dc-border bg-dc-surface px-3 py-2 text-xs text-dc-text outline-none focus:border-dc-ai"
-                  >
+                  <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
                     {DATASETS.map((ds) => {
                       const owned = game.ownedDatasetIds.includes(ds.id);
+                      const selected = datasetId === ds.id;
                       return (
-                        <option key={ds.id} value={ds.id} disabled={!owned}>
-                          {t(ds.nameKey, undefined, game.locale)} ({ds.sizeTb} TB · Q{ds.quality})
-                          {owned ? '' : ` — ${t('common.locked', undefined, game.locale)}`}
-                        </option>
+                        <button
+                          key={ds.id}
+                          type="button"
+                          disabled={!owned}
+                          onClick={() => setDatasetId(ds.id)}
+                          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                            !owned
+                              ? 'cursor-not-allowed border-dc-border/50 bg-dc-bg/40 opacity-50'
+                              : selected
+                                ? 'border-dc-ai bg-dc-ai/15 text-dc-text'
+                                : 'border-dc-border bg-dc-surface text-dc-muted hover:text-dc-text'
+                          }`}
+                        >
+                          <div className="truncate text-[11px] font-medium text-dc-text">
+                            {t(ds.nameKey, undefined, game.locale)}
+                          </div>
+                          <div className="font-mono text-[10px]">
+                            {ds.sizeTb} TB · Q{ds.quality}
+                            {owned ? '' : ` — ${t('common.locked', undefined, game.locale)}`}
+                          </div>
+                        </button>
                       );
                     })}
-                  </select>
-                </label>
+                    {syntheticDatasets.map((ds) => {
+                      const selected = datasetId === ds.id;
+                      return (
+                        <button
+                          key={ds.id}
+                          type="button"
+                          onClick={() => setDatasetId(ds.id)}
+                          className={`rounded-lg border px-2.5 py-2 text-left transition ${
+                            selected
+                              ? 'border-dc-ai bg-dc-ai/15 text-dc-text'
+                              : 'border-dc-border bg-dc-surface text-dc-muted hover:text-dc-text'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate text-[11px] font-medium text-dc-text">
+                              {t(ds.nameKey, undefined, game.locale)}
+                            </span>
+                            <span className="shrink-0 rounded bg-dc-ai/20 px-1.5 py-0.5 text-[9px] font-semibold text-dc-ai">
+                              {t('ai.syntheticBadge', undefined, game.locale)}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[10px]">
+                            {ds.sizeTb} TB · Q{ds.quality}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* Assign servers */}
                 <div>
@@ -425,7 +669,12 @@ export function AIProjectsPanel() {
                                 onChange={() => toggleServer(s.id)}
                                 className="accent-dc-ai"
                               />
-                              <span className="truncate font-medium text-dc-text">{s.name}</span>
+                              <span className="min-w-0">
+                                <span className="block truncate font-medium text-dc-text">{s.name}</span>
+                                <span className="block truncate text-[10px] text-dc-muted">
+                                  {serverWorkloadBadge(s, game)}
+                                </span>
+                              </span>
                             </div>
                             <span className="shrink-0 font-mono text-[10px] text-dc-ai">
                               {s.stats.vramGb} GB
@@ -436,6 +685,20 @@ export function AIProjectsPanel() {
                     </div>
                   )}
                 </div>
+
+                {bottleneckKeys.length > 0 && (
+                  <div className="rounded-lg border border-dc-energy/40 bg-dc-energy/10 p-2.5">
+                    <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-dc-energy">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>{t('ai.softBottleneckTitle', undefined, game.locale)}</span>
+                    </div>
+                    <ul className="space-y-1 text-[10px] text-dc-energy">
+                      {bottleneckKeys.map((key) => (
+                        <li key={key}>{t(key, undefined, game.locale)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-dc-border pt-3">
                   <div className="font-mono text-xs text-dc-muted">
@@ -491,7 +754,11 @@ export function AIProjectsPanel() {
                     </div>
                     <p className="mt-1 font-mono text-[11px] text-dc-muted">
                       {t('ai.dataset', undefined, game.locale)}:{' '}
-                      {t(getDatasetById(selectedModel.datasetId)?.nameKey ?? '', undefined, game.locale)}{' '}
+                      {t(
+                        resolveDatasetDef(game, selectedModel.datasetId)?.nameKey ?? '',
+                        undefined,
+                        game.locale,
+                      )}{' '}
                       · v1.{selectedModel.createdAtDay}
                       {selectedModel.status === 'training' && (() => {
                         const eta =
@@ -592,26 +859,108 @@ export function AIProjectsPanel() {
                   <StatBar label={tr('ai.metric.reliability', 'Fiabilidad', 'Reliability', undefined, game.locale)} valueText={`${Math.min(99, Math.round((activeQuality.overall + activeQuality.reasoning) / 2))}`} percent={(activeQuality.overall + activeQuality.reasoning) / 2} colorClass="bg-emerald-400" />
 
                   {selectedModel.status === 'published' && (
-                    <div className="mt-3 flex flex-wrap gap-2 border-t border-dc-border pt-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          for (const s of game.servers) {
-                            if (s.status !== 'faulted') {
-                              dispatchAction({
-                                type: 'ASSIGN_SERVER_WORKLOAD',
-                                serverId: s.id,
-                                workload: 'inference',
-                                projectId: selectedModel.id,
-                              });
-                            }
-                          }
-                        }}
-                        className="flex items-center gap-1 rounded-lg border border-dc-compute/50 bg-dc-compute/15 px-2.5 py-1.5 text-[11px] font-medium text-dc-compute hover:bg-dc-compute/25"
-                      >
-                        <Cpu className="h-3.5 w-3.5" />
-                        <span>{t('ai.moveToInference', undefined, game.locale)}</span>
-                      </button>
+                    <div className="mt-3 space-y-2 border-t border-dc-border pt-3">
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idleIds = idleNonFaultedIds(game.servers);
+                            setInferenceServerIds(idleIds);
+                            setInferencePickerOpen(true);
+                          }}
+                          className="flex items-center gap-1 rounded-lg border border-dc-compute/50 bg-dc-compute/15 px-2.5 py-1.5 text-[11px] font-medium text-dc-compute hover:bg-dc-compute/25"
+                        >
+                          <Cpu className="h-3.5 w-3.5" />
+                          <span>{t('ai.assignIdleServers', undefined, game.locale)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInferencePickerOpen((open) => !open);
+                            setInferenceServerIds(idleNonFaultedIds(game.servers));
+                          }}
+                          className="flex items-center gap-1 rounded-lg border border-dc-border bg-dc-surface px-2.5 py-1.5 text-[11px] font-medium text-dc-text hover:border-dc-compute/40"
+                        >
+                          <span>{t('ai.addToInference', undefined, game.locale)}</span>
+                        </button>
+                      </div>
+                      {inferencePickerOpen && (
+                        <div className="space-y-2 rounded-lg border border-dc-border/70 bg-dc-bg/50 p-2.5">
+                          <div className="grid max-h-36 grid-cols-1 gap-1 overflow-y-auto">
+                            {game.servers.map((server) => {
+                              const trainingLocked = server.workload === 'training';
+                              const faulted = server.status === 'faulted';
+                              const alreadyServing =
+                                (server.inferenceAssignments ?? []).some(
+                                  (a) => a.modelId === selectedModel.id,
+                                ) ||
+                                (server.workload === 'inference' &&
+                                  server.assignedProjectId === selectedModel.id);
+                              const disabled = trainingLocked || faulted || alreadyServing;
+                              const checked = inferenceServerIds.includes(server.id);
+                              return (
+                                <label
+                                  key={server.id}
+                                  className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-[11px] ${
+                                    disabled
+                                      ? 'cursor-not-allowed border-dc-border/40 bg-dc-bg/30 opacity-55'
+                                      : checked
+                                        ? 'cursor-pointer border-dc-compute bg-dc-compute/15 text-dc-text'
+                                        : 'cursor-pointer border-dc-border bg-dc-surface text-dc-muted'
+                                  }`}
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked && !disabled}
+                                      disabled={disabled}
+                                      onChange={() =>
+                                        setInferenceServerIds((prev) =>
+                                          prev.includes(server.id)
+                                            ? prev.filter((id) => id !== server.id)
+                                            : [...prev, server.id],
+                                        )
+                                      }
+                                      className="accent-dc-compute"
+                                    />
+                                    <span className="truncate">{server.name}</span>
+                                  </span>
+                                  <span className="shrink-0 rounded bg-dc-active px-1.5 py-0.5 font-mono text-[9px] text-dc-muted">
+                                    {serverWorkloadBadge(server, game)}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              disabled={inferenceServerIds.length === 0}
+                              onClick={() => {
+                                assignIdleServersToPublished(
+                                  selectedModel.id,
+                                  inferenceServerIds,
+                                );
+                                setInferencePickerOpen(false);
+                              }}
+                              className="rounded-lg bg-dc-compute px-2.5 py-1 text-[11px] font-semibold text-dc-bg hover:brightness-110 disabled:opacity-40"
+                            >
+                              {t('ai.assignIdleServers', undefined, game.locale)}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={inferenceServerIds.length === 0}
+                              onClick={() => {
+                                addServersToInference(selectedModel.id, inferenceServerIds);
+                                setInferencePickerOpen(false);
+                              }}
+                              className="rounded-lg border border-dc-compute/40 bg-dc-compute/15 px-2.5 py-1 text-[11px] font-semibold text-dc-compute hover:bg-dc-compute/25 disabled:opacity-40"
+                            >
+                              {t('ai.addToInference', undefined, game.locale)}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -705,7 +1054,7 @@ export function AIProjectsPanel() {
                                   typeof entry.params.datasetKey === 'string' && entry.params.datasetKey.length > 0
                                     ? entry.params.datasetKey
                                     : entry.params.dataset !== undefined
-                                      ? getDatasetById(String(entry.params.dataset))?.nameKey
+                                      ? resolveDatasetDef(game, String(entry.params.dataset))?.nameKey
                                       : undefined;
                                 if (!datasetKey) return entry.params;
                                 return {

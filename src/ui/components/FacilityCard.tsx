@@ -10,16 +10,10 @@ import {
 } from 'lucide-react';
 import { FACILITY_DEFINITIONS, getFacilityDefById } from '@/data';
 import { formatCurrencyEUR, formatPowerKw, formatPue, t } from '@/i18n';
-import type { FacilityId } from '@/sim/types';
 import { useGameStore } from '../store/GameStoreContext';
 import type { OverlayMode } from '../store/useGameStore';
 import { tr } from '../utils/i18nHelper';
-
-const ROOM_SHORT_KEY: Record<FacilityId, string> = {
-  garage: 'facilityCard.roomShort.garage',
-  'nave-b1': 'facilityCard.roomShort.naveB1',
-  'office-c': 'facilityCard.roomShort.officeC',
-};
+import { FACILITY_ROOM_SHORT_KEY } from '../utils/simHelpers';
 
 export function FacilityCard() {
   const game = useGameStore((s) => s.game);
@@ -33,8 +27,10 @@ export function FacilityCard() {
   const tel = facility.telemetry;
   const coolingUtil =
     tel.coolingCapacityKw > 0 ? Math.min(100, (tel.heatInputKw / tel.coolingCapacityKw) * 100) : 0;
-  const naveUnlocked = game.facilities['nave-b1'].unlocked;
-  const officeUnlocked = game.facilities['office-c'].unlocked;
+  const naveUnlocked = game.facilities['nave-b1']?.unlocked ?? false;
+  const officeUnlocked = game.facilities['office-c']?.unlocked ?? false;
+  const metroUnlocked = game.facilities['metro-dc']?.unlocked ?? false;
+  const campusUnlocked = game.facilities['campus-hq']?.unlocked ?? false;
 
   const overlays: Array<{ id: OverlayMode; label: string; icon: typeof Layers }> = [
     {
@@ -58,17 +54,30 @@ export function FacilityCard() {
     ? t('facilityCard.expand', undefined, game.locale)
     : !officeUnlocked
       ? t('facilityCard.expandOfficeC', undefined, game.locale)
-      : t('facilities.title', undefined, game.locale);
+      : !metroUnlocked
+        ? t(
+            'facilities.unlockMetroDc',
+            { cost: formatCurrencyEUR(getFacilityDefById('metro-dc').purchaseCostEur, game.locale) },
+            game.locale,
+          )
+        : !campusUnlocked
+          ? t(
+              'facilities.unlockCampusHq',
+              { cost: formatCurrencyEUR(getFacilityDefById('campus-hq').purchaseCostEur, game.locale) },
+              game.locale,
+            )
+          : t('facilities.title', undefined, game.locale);
 
   return (
     <div className="pointer-events-auto w-72 rounded-xl border border-dc-border bg-dc-surface/92 p-3 shadow-xl shadow-black/40 backdrop-blur-md">
       {/* Quick multi-room switcher */}
       <div
-        className="mb-2.5 grid grid-cols-3 gap-1 rounded-lg border border-dc-border bg-dc-bg/85 p-0.5"
+        className="mb-2.5 grid grid-cols-5 gap-1 rounded-lg border border-dc-border bg-dc-bg/85 p-0.5"
         aria-label={t('facilities.quickSwitch', undefined, game.locale)}
       >
         {FACILITY_DEFINITIONS.map((roomDef) => {
           const room = game.facilities[roomDef.id];
+          if (!room) return null;
           const isCurrent = game.activeFacilityId === roomDef.id;
           const outage = room.telemetry.powerOutageActive;
           return (
@@ -87,7 +96,7 @@ export function FacilityCard() {
             >
               {!room.unlocked && <Lock className="h-2.5 w-2.5 shrink-0" />}
               {outage && <ZapOff className="h-2.5 w-2.5 shrink-0 text-dc-danger" />}
-              <span className="truncate">{t(ROOM_SHORT_KEY[roomDef.id], undefined, game.locale)}</span>
+              <span className="truncate">{t(FACILITY_ROOM_SHORT_KEY[roomDef.id], undefined, game.locale)}</span>
             </button>
           );
         })}
@@ -111,6 +120,7 @@ export function FacilityCard() {
               )}
             </div>
             <p className="font-mono text-[10px] text-dc-muted">
+              {t('common.tier', { tier: def.tier }, game.locale)} ·{' '}
               {t('facilityCard.area', { sqm: def.areaSqm }, game.locale)} ·{' '}
               {t(
                 'facilityCard.rent',
@@ -118,9 +128,29 @@ export function FacilityCard() {
                 game.locale,
               )}
             </p>
+            <p className="font-mono text-[10px] text-dc-compute">
+              {t('facilities.connectivityGbps', { gbps: def.connectivityGbps }, game.locale)}
+              {' · '}
+              {def.passiveCoolingKw} kW
+              {' · +'}
+              {def.maxContractsBonus}
+            </p>
           </div>
         </div>
       </div>
+
+      {tel.fiberThrottled && (
+        <div className="mt-2 flex items-center gap-1.5 rounded-md border border-dc-energy/60 bg-dc-energy/15 px-2 py-1 text-[10px] font-semibold text-dc-energy">
+          <span>
+            {t('facilities.fiberThrottled', undefined, game.locale)} ·{' '}
+            {t(
+              'facilities.fiberUtilization',
+              { pct: Math.round(tel.fiberUtilizationPct ?? 0) },
+              game.locale,
+            )}
+          </span>
+        </div>
+      )}
 
       {tel.powerOutageActive && (
         <div className="mt-2 flex items-center gap-1.5 rounded-md border border-dc-danger/60 bg-dc-danger/15 px-2 py-1 text-[10px] font-semibold text-dc-danger">
