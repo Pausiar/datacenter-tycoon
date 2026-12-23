@@ -25,6 +25,7 @@ import {
   hasResearch,
   isComponentUnlockedByResearch,
   isContractTierUnlockedByResearch,
+  isDatasetUnlockedByResearch,
   isModelSizeUnlockedByResearch,
   isObjectUnlockedByResearch,
   researchEngine,
@@ -83,8 +84,8 @@ function makeMaintenanceTech(
 }
 
 describe('researchEngine', () => {
-  it('covers all 16 research nodes across 5 branches and starts locked', () => {
-    expect(RESEARCH_NODES).toHaveLength(16);
+  it('covers all 33 research nodes across 5 branches and starts locked', () => {
+    expect(RESEARCH_NODES).toHaveLength(33);
     const state = createInitialGameState({ seed: 101 });
 
     expect(getUnlockedResearchIds(state)).toEqual([]);
@@ -92,9 +93,13 @@ describe('researchEngine', () => {
     expect(getMaxParallelResearchSlots(state)).toBe(1);
     expect(isComponentUnlockedByResearch(state, 'gpu_compucore_h900')).toBe(false);
     expect(isObjectUnlockedByResearch(state, 'rack_42u')).toBe(false);
+    expect(isObjectUnlockedByResearch(state, 'rack_48u_hd')).toBe(false);
     expect(isModelSizeUnlockedByResearch(state, '30B')).toBe(false);
+    expect(isModelSizeUnlockedByResearch(state, '70B')).toBe(false);
     expect(isContractTierUnlockedByResearch(state, 4)).toBe(false);
     expect(isContractTierUnlockedByResearch(state, 3)).toBe(true);
+    expect(isDatasetUnlockedByResearch(state, 'dataset_open_code')).toBe(true);
+    expect(isDatasetUnlockedByResearch(state, 'dataset_multilingual_corpus')).toBe(false);
   });
 
   it('enforces prerequisites, RP, cash, duplicate checks, and parallel slot limit', () => {
@@ -212,33 +217,57 @@ describe('researchEngine', () => {
     expect(third.errorCode).toBe('error.researchSlotsFull');
   });
 
-  it('computes accurate aggregated research modifiers across all 16 nodes', () => {
+  it('computes accurate aggregated research modifiers across all 33 nodes', () => {
     const allIds = RESEARCH_NODES.map((n) => n.id);
     const state = withUnlockedNodes(createInitialGameState({ seed: 107 }), allIds);
     const mods = getResearchModifiers(state);
 
     expect(mods.unlockedComponentIds).toEqual(
-      expect.arrayContaining(['gpu_compucore_h900', 'mb_xserver_gen2_4u', 'nic_netpulse_400g']),
+      expect.arrayContaining([
+        'gpu_compucore_h900',
+        'mb_xserver_gen2_4u',
+        'nic_netpulse_400g',
+        'gpu_compucore_h200',
+        'gpu_compucore_b200_sxm',
+        'nic_netpulse_1600g',
+      ]),
     );
     expect(mods.unlockedObjectIds).toEqual(
-      expect.arrayContaining(['rack_42u', 'ups_industrial', 'liquid_cooling_unit']),
+      expect.arrayContaining([
+        'rack_42u',
+        'ups_industrial',
+        'liquid_cooling_unit',
+        'rack_48u_hd',
+        'cdu_cooling_unit',
+        'ups_megawatt_bank',
+      ]),
     );
-    expect(mods.unlockedModelSizes).toContain('30B');
+    expect(mods.unlockedModelSizes).toEqual(expect.arrayContaining(['30B', '70B', '120B']));
+    expect(mods.unlockedDatasets).toEqual(
+      expect.arrayContaining([
+        'dataset_multilingual_corpus',
+        'dataset_enterprise_monorepos',
+        'dataset_scientific_arxiv_xl',
+        'dataset_frontier_rl_traces',
+      ]),
+    );
     expect(mods.unlockedActions).toEqual(
       expect.arrayContaining(['GENERATE_SYNTHETIC_DATASET', 'ENQUEUE_AUTO_BUILD']),
     );
-    expect(mods.maxContractTier).toBe(4);
+    expect(mods.maxContractTier).toBe(6);
     expect(mods.idlePowerMult).toBe(0.9);
     expect(mods.ioSpeedMult).toBe(1.1);
     expect(mods.trainingVramMult).toBe(0.82);
     expect(mods.trainingSpeedMult).toBe(1.15);
     expect(mods.modelBaseQualityBonus).toBe(4);
-    expect(mods.inferenceEfficiencyMult).toBe(1.2);
-    expect(mods.pueBonus).toBe(-0.06);
+    expect(mods.inferenceEfficiencyMult).toBe(1.38);
+    expect(mods.inferenceVramMult).toBe(0.72);
+    expect(mods.multiModelOverheadMult).toBe(0.4);
+    expect(mods.pueBonus).toBe(-0.11);
     expect(mods.hvacCapacityMult).toBe(1.15);
-    expect(mods.electricityRateMult).toBe(0.94);
-    expect(mods.thermalThrottleThresholdBonusC).toBe(3);
-    expect(mods.multiServerTrainingSpeedMult).toBe(1.12);
+    expect(mods.electricityRateMult).toBe(0.8836);
+    expect(mods.thermalThrottleThresholdBonusC).toBe(8);
+    expect(mods.multiServerTrainingSpeedMult).toBe(1.6124);
     expect(mods.datasetQualityMult).toBe(1.05);
     expect(mods.bulkComponentDiscount).toBe(0.08);
     expect(mods.wearRateMult).toBe(0.75);
@@ -247,6 +276,8 @@ describe('researchEngine', () => {
     expect(mods.syntheticDatasetUnlocked).toBe(true);
     expect(mods.batchAssemblyUnlocked).toBe(true);
     expect(mods.cyberSocUnlocked).toBe(true);
+    expect(isDatasetUnlockedByResearch(state, 'dataset_frontier_rl_traces')).toBe(true);
+    expect(isContractTierUnlockedByResearch(state, 6)).toBe(true);
   });
 
   it('gates synthetic dataset generation behind data_synthetic_gen and funds', () => {

@@ -1,6 +1,6 @@
 import { getComponentById } from '@/data/components';
-import { getResearchNodeById } from '@/data/research';
 import { EMPLOYEE_ROLE_EFFECT_CAPS } from '@/data/staff';
+import { getEffectiveComponentPrice } from './availability';
 import { getRackUsedUnits, getServerRackUnits } from './cluster';
 import {
   calculateMissingParts,
@@ -13,6 +13,7 @@ import type { StaffEngine } from './contracts';
 import { generateDeterministicCandidates } from './initialState';
 import { clamp, pushNotification, roundTo } from './notifications';
 import { getMaintenanceCostEur, getRepairCostEur } from './physics';
+import { hasResearch, isComponentUnlockedByResearch } from './research';
 import { randomInt } from './rng';
 import type {
   ActionResult,
@@ -292,11 +293,26 @@ function syncDailyRpRate(state: GameState): GameState {
   };
 }
 
-function getBulkComponentDiscount(state: GameState): number {
-  if (!state.research.unlockedNodeIds.includes('auto_batch_assembly')) return 0;
-  const node = getResearchNodeById('auto_batch_assembly');
-  const effect = node?.effects.find((e) => e.kind === 'bulk_component_discount');
-  return clamp(effect?.value ?? 0, 0, 0.5);
+function isSpecPartResearchLocked(state: GameState, componentId: string): boolean {
+  const part = getComponentById(componentId);
+  if (!part) return true;
+  if (part.requiresResearchId && !hasResearch(state, part.requiresResearchId)) {
+    return true;
+  }
+  return !isComponentUnlockedByResearch(state, componentId);
+}
+
+function priceMissingPartsEur(
+  state: GameState,
+  missing: Array<{ componentId: string; quantity: number }>,
+): number {
+  let total = 0;
+  for (const entry of missing) {
+    const part = getComponentById(entry.componentId);
+    if (!part) continue;
+    total += getEffectiveComponentPrice(state, part) * entry.quantity;
+  }
+  return roundTo(total, 2);
 }
 
 export function generateCandidatePool(state: GameState, count?: number): GameState {
@@ -746,7 +762,6 @@ export function stepAutoBuildQueue(state: GameState, maxBudgetEur?: number): Gam
     remainingSlots[facId] = getHardwareBuildCapacityForFacility(state, facId);
   }
 
-  const bulkDiscount = getBulkComponentDiscount(state);
   const nextQueue: AutoBuildOrder[] = [];
 
   for (const order of state.automation.buildQueue) {
@@ -778,6 +793,11 @@ export function stepAutoBuildQueue(state: GameState, maxBudgetEur?: number): Gam
       continue;
     }
 
+    if (parts.some((p) => isSpecPartResearchLocked(nextState, p.componentId))) {
+      nextQueue.push(order);
+      continue;
+    }
+
     const requiredU = getServerRackUnits(template.spec);
 
     while (remaining > 0 && (remainingSlots[order.facilityId] ?? 0) > 0) {
@@ -785,7 +805,7 @@ export function stepAutoBuildQueue(state: GameState, maxBudgetEur?: number): Gam
         break;
       }
 
-      const { missing, missingCostEur } = calculateMissingParts(
+      const { missing } = calculateMissingParts(
         template.spec,
         nextState.inventory,
       );
@@ -794,8 +814,7 @@ export function stepAutoBuildQueue(state: GameState, maxBudgetEur?: number): Gam
         break;
       }
 
-      const discountedCost =
-        missingCostEur > 0 ? roundTo(missingCostEur * (1 - bulkDiscount), 2) : 0;
+      const discountedCost = missing.length > 0 ? priceMissingPartsEur(nextState, missing) : 0;
 
       if (discountedCost > budgetRemaining || discountedCost > nextState.economy.balanceEur) {
         break;
